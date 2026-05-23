@@ -255,6 +255,20 @@ header {
   margin-bottom: 40px;
 }
 
+/* Saved groups use a stable single-column stack — multi-column reflows
+   too aggressively when cards expand/collapse */
+#savedGroupsMissions {
+  columns: unset;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#savedGroupsMissions .mission-card {
+  break-inside: unset;
+  margin-bottom: 0;
+}
+
 .mission-card {
   background: var(--card-bg);
   border: 1px solid var(--warm-gray);
@@ -318,13 +332,17 @@ header {
   border: none;
   border-bottom: 1px dashed transparent;
   outline: none;
-  width: 100%;
-  padding: 2px 0;
-  margin-bottom: 6px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
   transition: border-color 0.15s, color 0.15s;
   resize: none;
-  line-height: 1.4;
+  line-height: inherit;
   overflow: hidden;
+  height: 1.4em;
+  /* prevent the textarea from triggering the collapse toggle */
+  cursor: text;
 }
 
 .group-description::placeholder {
@@ -340,7 +358,6 @@ header {
   font-size: 10px;
   color: var(--muted);
   opacity: 0.6;
-  margin-left: auto;
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -352,6 +369,31 @@ header {
 }
 
 .saved-group-card .page-chip:hover .chip-actions { opacity: 1; }
+
+/* ---- Saved group card collapse ---- */
+.saved-group-card .mission-top {
+  cursor: pointer;
+  user-select: none;
+}
+
+.group-chevron {
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+  flex-shrink: 0;
+  opacity: 0.5;
+  transition: transform 0.2s;
+  margin-left: auto;
+}
+
+.saved-group-card:not(.collapsed) .group-chevron {
+  transform: rotate(180deg);
+}
+
+.saved-group-card.collapsed .mission-pages,
+.saved-group-card.collapsed .actions {
+  display: none;
+}
 
 /* ---- No search results ---- */
 .groups-no-results {
@@ -401,9 +443,8 @@ header {
   pointer-events: none;
 }
 
-.mission-card.collapsed {
-  display: none !important;
-}
+/* .mission-card.collapsed was here — removed; saved-group-cards use collapsed
+   for fold/unfold state, not for hiding the card entirely */
 
 /* Old side status bar — hidden, replaced by top border via ::before */
 .status-bar {
@@ -433,6 +474,31 @@ header {
   color: var(--ink);
   letter-spacing: -0.2px;
 }
+
+.group-name-input {
+  font-family: 'DM Sans', sans-serif;
+  font-weight: 600;
+  font-size: 15px;
+  color: var(--ink);
+  letter-spacing: -0.2px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px dashed transparent;
+  outline: none;
+  padding: 0;
+  margin: 0;
+  flex-shrink: 0;
+  white-space: nowrap;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: border-color 0.15s;
+}
+
+input.group-name-input { field-sizing: content; }
+
+.group-name-input:hover { border-bottom-color: var(--warm-gray); }
+.group-name-input:focus { border-bottom-color: var(--accent-amber); }
 
 .mission-tag {
   font-size: 10px;
@@ -1288,5 +1354,58 @@ footer { animation: fadeUp 0.5s ease 0.65s both; }
   font-size: 10px;
   color: var(--muted);
   opacity: 0.6;
+  flex-shrink: 0;
+}
+
+/* ---- Context menu ---- */
+#ctx-menu {
+  position: fixed;
+  z-index: 9999;
+  background: var(--card-bg);
+  border: 1px solid var(--warm-gray);
+  border-radius: 6px;
+  box-shadow: 0 4px 20px rgba(26, 22, 19, 0.14);
+  padding: 4px 0;
+  min-width: 190px;
+  font-size: 13px;
+}
+
+.ctx-label {
+  padding: 5px 13px 3px;
+  font-size: 10px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  font-weight: 500;
+  pointer-events: none;
+}
+
+.ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 13px;
+  cursor: pointer;
+  color: var(--ink);
+  white-space: nowrap;
+  transition: background 0.1s;
+}
+
+.ctx-item:hover {
+  background: var(--warm-gray);
+}
+
+.ctx-item.danger { color: var(--accent-rose); }
+
+.ctx-sep {
+  height: 1px;
+  background: var(--warm-gray);
+  margin: 4px 0;
+}
+
+.ctx-color-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
   flex-shrink: 0;
 }

@@ -297,7 +297,19 @@ async function updateLocalGroupDescription(groupId, description) {
 
 function formatMonthYear(dateStr) {
   if (!dateStr) return '';
-  return new Date(dateStr).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+  const date = new Date(dateStr);
+  const now  = new Date();
+
+  const startOfToday     = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const startOfYesterday = new Date(startOfToday - 864e5);
+  const startOfWeek      = new Date(startOfToday - (now.getDay() * 864e5));
+  const startOfMonth     = new Date(now.getFullYear(), now.getMonth(), 1);
+
+  if (date >= startOfToday)     return 'Today';
+  if (date >= startOfYesterday) return 'Yesterday';
+  if (date >= startOfWeek)      return 'This week';
+  if (date >= startOfMonth)     return 'This month';
+  return date.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
 }
 
 /* ----------------------------------------------------------------
@@ -882,7 +894,7 @@ function buildOverflowChips(hiddenTabs, urlCounts = {}) {
     let domain = '';
     try { domain = new URL(tab.url).hostname; } catch {}
     const faviconUrl = domain ? `https://www.google.com/s2/favicons?domain=${domain}&sz=16` : '';
-    return `<div class="page-chip clickable${chipClass}" data-action="focus-tab" data-tab-url="${safeUrl}" title="${safeTitle}">
+    return `<div class="page-chip clickable${chipClass}" data-action="focus-tab" data-tab-url="${safeUrl}" data-tab-id="${tab.id}" title="${safeTitle}">
       ${faviconUrl ? `<img class="chip-favicon" src="${faviconUrl}" alt="" onerror="this.style.display='none'">` : ''}
       <span class="chip-text">${label}</span>${dupeTag}
       <div class="chip-actions">
@@ -963,7 +975,7 @@ function renderDomainCard(group) {
     let domain = '';
     try { domain = new URL(tab.url).hostname; } catch {}
     const faviconUrl = domain ? `https://www.google.com/s2/favicons?domain=${domain}&sz=16` : '';
-    return `<div class="page-chip clickable${chipClass}" data-action="focus-tab" data-tab-url="${safeUrl}" title="${safeTitle}">
+    return `<div class="page-chip clickable${chipClass}" data-action="focus-tab" data-tab-url="${safeUrl}" data-tab-id="${tab.id}" title="${safeTitle}">
       ${faviconUrl ? `<img class="chip-favicon" src="${faviconUrl}" alt="" onerror="this.style.display='none'">` : ''}
       <span class="chip-text">${label}</span>${dupeTag}
       <div class="chip-actions">
@@ -1058,7 +1070,7 @@ function renderTabGroupCard(group) {
     let domain = '';
     try { domain = new URL(tab.url).hostname; } catch {}
     const faviconUrl = domain ? `https://www.google.com/s2/favicons?domain=${domain}&sz=16` : '';
-    return `<div class="page-chip clickable${chipClass}" data-action="focus-tab" data-tab-url="${safeUrl}" title="${safeTitle}">
+    return `<div class="page-chip clickable${chipClass}" data-action="focus-tab" data-tab-url="${safeUrl}" data-tab-id="${tab.id}" title="${safeTitle}">
       ${faviconUrl ? `<img class="chip-favicon" src="${faviconUrl}" alt="" onerror="this.style.display='none'">` : ''}
       <span class="chip-text">${label}</span>${dupeTag}
       <div class="chip-actions">
@@ -1243,8 +1255,10 @@ function renderSavedGroupCard(group) {
     </div>`;
   }).join('');
 
+  const CHEVRON = `<svg class="group-chevron" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5" /></svg>`;
+
   return `
-    <div class="mission-card has-group-color saved-group-card"
+    <div class="mission-card saved-group-card collapsed"
          data-local-group-id="${group.id}"
          style="--group-color:${color}"
          data-name="${group.name.toLowerCase().replace(/"/g, '&quot;')}"
@@ -1253,12 +1267,16 @@ function renderSavedGroupCard(group) {
       <div class="mission-content">
         <div class="mission-top">
           <div class="group-color-dot" style="--group-color:${color}"></div>
-          <span class="mission-name">${group.name}</span>
+          ${isOpen
+            ? `<span class="group-name-input" style="cursor:default">${group.name}</span>`
+            : `<input class="group-name-input" data-action="rename-local-group" data-group-id="${group.id}" value="${group.name.replace(/"/g, '&quot;')}" spellcheck="false">`
+          }
           <span class="open-tabs-badge">${tabs.length} tab${tabs.length !== 1 ? 's' : ''}</span>
+          <textarea class="group-description" data-action="update-group-description" data-group-id="${group.id}" placeholder="Add a description…" rows="1">${description}</textarea>
           ${openBadge}
           ${lastActive ? `<span class="group-last-active">${lastActive}</span>` : ''}
+          ${CHEVRON}
         </div>
-        <textarea class="group-description" data-action="update-group-description" data-group-id="${group.id}" placeholder="Add a description…" rows="1">${description}</textarea>
         <div class="mission-pages">${tabRows}</div>
         <div class="actions">
           <button class="action-btn" data-action="restore-group" data-group-id="${group.id}">
@@ -1290,6 +1308,10 @@ async function renderSavedGroupsSection() {
   countEl.textContent  = `${groups.length} group${groups.length !== 1 ? 's' : ''}`;
   missionsEl.innerHTML = groups.map(g => renderSavedGroupCard(g)).join('');
   section.style.display = 'block';
+
+  // Ensure parent openTabsSection is visible even when no tabs are open
+  const openTabsSection = document.getElementById('openTabsSection');
+  if (openTabsSection) openTabsSection.style.display = 'block';
 }
 
 /* ----------------------------------------------------------------
@@ -1848,6 +1870,14 @@ document.addEventListener('input', (e) => {
   if (noRes)   noRes.style.display = visible === 0 ? 'block' : 'none';
 });
 
+// ---- Toggle saved group card collapse ----
+document.addEventListener('click', (e) => {
+  if (e.target.closest('.group-description')) return; // don't collapse when clicking the textarea
+  const top = e.target.closest('.saved-group-card .mission-top');
+  if (!top) return;
+  top.closest('.saved-group-card').classList.toggle('collapsed');
+});
+
 // ---- Enter on description field saves and exits ----
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.matches('.group-description')) {
@@ -1865,6 +1895,37 @@ document.addEventListener('focusout', async (e) => {
   // Update data-desc so search stays accurate
   const card = e.target.closest('.saved-group-card');
   if (card) card.dataset.desc = e.target.value.trim().toLowerCase();
+});
+
+// ---- Rename local group ----
+document.addEventListener('click', (e) => {
+  if (e.target.matches('.group-name-input')) e.stopPropagation(); // don't toggle collapse
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.matches('.group-name-input')) {
+    e.preventDefault();
+    e.target.blur();
+  }
+});
+
+document.addEventListener('focusout', async (e) => {
+  if (!e.target.matches('.group-name-input[data-action="rename-local-group"]')) return;
+  const groupId = e.target.dataset.groupId;
+  const newName = e.target.value.trim();
+  if (!groupId || !newName) return;
+
+  const { localGroups = [] } = await chrome.storage.local.get('localGroups');
+  const group = localGroups.find(g => g.id === groupId);
+  if (!group || group.name === newName) return;
+
+  group.name = newName;
+  group.updatedAt = new Date().toISOString();
+  await chrome.storage.local.set({ localGroups });
+
+  // Update data-name for search
+  const card = e.target.closest('.saved-group-card');
+  if (card) card.dataset.name = newName.toLowerCase();
 });
 
 // ---- Domains / Groups view toggle ----
@@ -1919,6 +1980,226 @@ document.addEventListener('input', async (e) => {
   } catch (err) {
     console.warn('[tab-out] Archive search failed:', err);
   }
+});
+
+
+/* ----------------------------------------------------------------
+   CONTEXT MENU
+   ---------------------------------------------------------------- */
+
+const ctxMenu = document.getElementById('ctx-menu');
+
+function hideCtxMenu() {
+  if (ctxMenu) ctxMenu.style.display = 'none';
+}
+
+function showCtxMenu(x, y, items) {
+  if (!ctxMenu) return;
+
+  ctxMenu.innerHTML = items.map(item => {
+    if (item.sep) return `<div class="ctx-sep"></div>`;
+    if (item.label) return `<div class="ctx-label">${item.label}</div>`;
+    const dot = item.color ? `<span class="ctx-color-dot" style="background:${item.color}"></span>` : '';
+    const dangerClass = item.danger ? ' danger' : '';
+    return `<div class="ctx-item${dangerClass}" data-ctx-action="${item.action}" data-ctx-payload="${(item.payload || '').replace(/"/g, '&quot;')}">${dot}${item.text}</div>`;
+  }).join('');
+
+  // Position — nudge inside viewport
+  ctxMenu.style.display = 'block';
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const w = ctxMenu.offsetWidth, h = ctxMenu.offsetHeight;
+  ctxMenu.style.left = (x + w > vw ? vw - w - 4 : x) + 'px';
+  ctxMenu.style.top  = (y + h > vh ? vh - h - 4 : y) + 'px';
+}
+
+// Build group sub-items from chromeTabGroups
+function groupMenuItems(payloadFn) {
+  const items = [{ label: 'Move to group' }];
+  for (const cg of chromeTabGroups) {
+    const color = CHROME_GROUP_COLORS[cg.color] || CHROME_GROUP_COLORS.grey;
+    items.push({ text: cg.title || 'Unnamed', action: 'ctx-move-to-group', payload: payloadFn(cg.id), color });
+  }
+  items.push({ text: '+ New group', action: 'ctx-move-to-group', payload: payloadFn('new') });
+  return items;
+}
+
+// Returns menu items for local saved groups
+function localGroupMenuItems(payloadFn, localGroups) {
+  if (!localGroups.length) return [];
+  const items = [{ sep: true }, { label: 'Saved groups' }];
+  for (const g of localGroups) {
+    const color = CHROME_GROUP_COLORS[g.color] || CHROME_GROUP_COLORS.grey;
+    items.push({ text: g.name, action: 'ctx-move-to-local-group', payload: payloadFn(g.id), color });
+  }
+  return items;
+}
+
+document.addEventListener('contextmenu', async (e) => {
+  const chip = e.target.closest('.page-chip[data-tab-id]');
+  const savedChip = !chip && e.target.closest('.page-chip[data-action="restore-single-tab"]');
+  const card = !chip && !savedChip && e.target.closest('.mission-card.domain-card');
+  if (!chip && !savedChip && !card) return;
+
+  e.preventDefault();
+
+  const { localGroups = [] } = await chrome.storage.local.get('localGroups');
+  const activeLocalGroups = localGroups.filter(g => g.tabs && g.tabs.length > 0);
+
+  if (savedChip) {
+    const tabUrl      = savedChip.dataset.tabUrl || '';
+    const fromGroupId = savedChip.dataset.groupId;
+    const title       = savedChip.querySelector('.chip-text')?.textContent || tabUrl;
+    const tabTitle    = title.replace(/"/g, '&quot;');
+    const otherGroups = activeLocalGroups.filter(g => g.id !== fromGroupId);
+
+    showCtxMenu(e.clientX, e.clientY, [
+      ...localGroupMenuItems(gid => JSON.stringify({ url: tabUrl, title: tabTitle, localGroupId: gid, fromGroupId }), otherGroups),
+      { sep: true },
+      { text: 'Remove from group', action: 'ctx-remove-from-local-group', payload: JSON.stringify({ url: tabUrl, groupId: fromGroupId }), danger: true },
+    ]);
+    return;
+  }
+
+  if (chip) {
+    const tabId   = chip.dataset.tabId;
+    const tabUrl  = chip.dataset.tabUrl || '';
+    const title   = chip.querySelector('.chip-text')?.textContent || tabUrl;
+    const tabTitle = title.replace(/"/g, '&quot;');
+
+    showCtxMenu(e.clientX, e.clientY, [
+      ...groupMenuItems(gid => JSON.stringify({ tabId, gid: String(gid) })),
+      ...localGroupMenuItems(gid => JSON.stringify({ url: tabUrl, title: tabTitle, localGroupId: gid }), activeLocalGroups),
+      { sep: true },
+      { text: 'Save for later', action: 'ctx-save-later', payload: JSON.stringify({ url: tabUrl, title: tabTitle }) },
+      { text: 'Close tab',      action: 'ctx-close-tab',  payload: JSON.stringify({ url: tabUrl }), danger: true },
+    ]);
+  } else if (card) {
+    const domainId   = card.dataset.domainId;
+    const domainTabs = openTabs.filter(t => {
+      const stableId = 'domain-' + ((() => { try { return new URL(t.url).hostname; } catch { return ''; } })()).replace(/[^a-z0-9]/g, '-');
+      return stableId === domainId && t.id;
+    });
+    const tabIds = [...new Set(domainTabs.map(t => t.id))];
+
+    // For domain→local group, we need url+title pairs
+    const tabPairs = domainTabs
+      .filter((t, i, arr) => arr.findIndex(x => x.url === t.url) === i)
+      .map(t => ({ url: t.url, title: t.title || t.url }));
+
+    showCtxMenu(e.clientX, e.clientY, [
+      ...groupMenuItems(gid => JSON.stringify({ tabIds: JSON.stringify(tabIds), gid: String(gid) })),
+      ...localGroupMenuItems(gid => JSON.stringify({ tabPairs: JSON.stringify(tabPairs), localGroupId: gid }), activeLocalGroups),
+      { sep: true },
+      { text: `Close all (${tabIds.length})`, action: 'ctx-close-domain', payload: JSON.stringify({ tabIds: JSON.stringify(tabIds) }), danger: true },
+    ]);
+  }
+});
+
+document.addEventListener('click', async (e) => {
+  if (!ctxMenu || ctxMenu.style.display === 'none') return;
+
+  const item = e.target.closest('[data-ctx-action]');
+  if (!item) { hideCtxMenu(); return; }
+
+  const action  = item.dataset.ctxAction;
+  const payload = JSON.parse(item.dataset.ctxPayload || '{}');
+  hideCtxMenu();
+
+  if (action === 'ctx-move-to-group') {
+    const tabIds = payload.tabIds ? JSON.parse(payload.tabIds) : [Number(payload.tabId)];
+    const numIds = tabIds.map(Number).filter(Boolean);
+    if (!numIds.length) return;
+
+    if (payload.gid === 'new') {
+      const name = window.prompt('New group name:');
+      if (name === null) return;
+      const groupId = await chrome.tabs.group({ tabIds: numIds });
+      await chrome.tabGroups.update(groupId, { title: name });
+    } else {
+      await chrome.tabs.group({ tabIds: numIds, groupId: Number(payload.gid) });
+    }
+    await renderDashboard();
+  }
+
+  if (action === 'ctx-save-later') {
+    const { url, title } = payload;
+    if (!url) return;
+    await saveTabForLater({ url, title });
+    const tab = openTabs.find(t => t.url === url);
+    if (tab?.id) await chrome.tabs.remove(tab.id);
+  }
+
+  if (action === 'ctx-close-tab') {
+    const tab = openTabs.find(t => t.url === payload.url);
+    if (tab?.id) await chrome.tabs.remove(tab.id);
+  }
+
+  if (action === 'ctx-close-domain') {
+    const tabIds = JSON.parse(payload.tabIds || '[]').map(Number).filter(Boolean);
+    if (tabIds.length) await chrome.tabs.remove(tabIds);
+  }
+
+  if (action === 'ctx-move-to-local-group') {
+    const { localGroupId, fromGroupId, url, title, tabPairs } = payload;
+    if (!localGroupId) return;
+
+    const { localGroups = [] } = await chrome.storage.local.get('localGroups');
+    const group = localGroups.find(g => g.id === localGroupId);
+    if (!group) return;
+
+    // Build list of tabs to add (single tab or multiple from a domain card)
+    const toAdd = tabPairs
+      ? JSON.parse(tabPairs)
+      : [{ url, title: title || url }];
+
+    // Add to target group
+    const urlSet = new Set(group.tabs.map(t => t.url));
+    for (const t of toAdd) {
+      if (!urlSet.has(t.url)) {
+        group.tabs.push({ url: t.url, title: t.title || t.url, addedAt: new Date().toISOString() });
+        urlSet.add(t.url);
+      }
+    }
+    group.updatedAt = new Date().toISOString();
+
+    // Remove from source local group (when moving between saved groups)
+    if (fromGroupId) {
+      const src = localGroups.find(g => g.id === fromGroupId);
+      if (src) {
+        const urlsToMove = new Set(toAdd.map(t => t.url));
+        src.tabs = src.tabs.filter(t => !urlsToMove.has(t.url));
+        src.updatedAt = new Date().toISOString();
+      }
+    }
+
+    await chrome.storage.local.set({ localGroups });
+
+    // Close open tabs (only when moving from open tabs, not between saved groups)
+    if (!fromGroupId) {
+      const urlsToClose = new Set(toAdd.map(t => t.url));
+      const tabsToClose = openTabs.filter(t => urlsToClose.has(t.url) && t.id);
+      if (tabsToClose.length) await chrome.tabs.remove(tabsToClose.map(t => t.id));
+    }
+
+    showToast(`Moved to "${group.name}"`);
+    await renderDashboard();
+  }
+
+  if (action === 'ctx-remove-from-local-group') {
+    const { url, groupId } = payload;
+    if (!url || !groupId) return;
+    const { localGroups = [] } = await chrome.storage.local.get('localGroups');
+    const group = localGroups.find(g => g.id === groupId);
+    if (!group) return;
+    group.tabs = group.tabs.filter(t => t.url !== url);
+    group.updatedAt = new Date().toISOString();
+    await chrome.storage.local.set({ localGroups });
+    await renderDashboard();
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') hideCtxMenu();
 });
 
 

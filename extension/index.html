@@ -145,6 +145,9 @@
 <!-- If the file doesn't exist, that's fine — app.js uses sensible defaults. -->
 <script src="config.local.js" onerror="/* no personal config, that's fine */"></script>
 
+<!-- Context menu — shown on right-click; positioned and populated by app.js -->
+<div id="ctx-menu" style="display:none"></div>
+
 <!-- Main dashboard logic — loads last so the DOM is ready -->
 <script src="app.js"></script>
 </body>
