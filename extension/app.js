@@ -205,6 +205,102 @@ async function closeTabOutDupes() {
 
 
 /* ----------------------------------------------------------------
+   LOCAL GROUPS — restore and manage
+   ---------------------------------------------------------------- */
+
+async function restoreGroup(groupId) {
+  const { localGroups = [] } = await chrome.storage.local.get('localGroups');
+  const group = localGroups.find(g => g.id === groupId);
+  if (!group || group.tabs.length === 0) return;
+
+  const [chromeGroups, allOpenTabs] = await Promise.all([
+    chrome.tabGroups.query({}),
+    chrome.tabs.query({}),
+  ]);
+  const existing = chromeGroups.find(g => g.title === group.name);
+
+  const tabIds = [];
+  for (const savedTab of group.tabs) {
+    const openTab = allOpenTabs.find(t => t.url === savedTab.url);
+    if (openTab) {
+      await chrome.tabs.update(openTab.id, { active: true });
+      await chrome.windows.update(openTab.windowId, { focused: true });
+      tabIds.push(openTab.id);
+    } else {
+      const newTab = await chrome.tabs.create({ url: savedTab.url, active: false });
+      tabIds.push(newTab.id);
+    }
+  }
+
+  if (existing) {
+    await chrome.tabs.group({ tabIds, groupId: existing.id });
+  } else {
+    const newGroupId = await chrome.tabs.group({ tabIds });
+    await chrome.tabGroups.update(newGroupId, { title: group.name, color: group.color });
+  }
+
+}
+
+async function restoreSingleTab(groupId, tabUrl) {
+  const { localGroups = [] } = await chrome.storage.local.get('localGroups');
+  const group = localGroups.find(g => g.id === groupId);
+  if (!group) return;
+
+  const [chromeGroups, allOpenTabs] = await Promise.all([
+    chrome.tabGroups.query({}),
+    chrome.tabs.query({}),
+  ]);
+  const existing = chromeGroups.find(g => g.title === group.name);
+  const openTab  = allOpenTabs.find(t => t.url === tabUrl);
+
+  let tabId;
+  if (openTab) {
+    await chrome.tabs.update(openTab.id, { active: true });
+    await chrome.windows.update(openTab.windowId, { focused: true });
+    tabId = openTab.id;
+  } else {
+    const newTab = await chrome.tabs.create({ url: tabUrl, active: true });
+    tabId = newTab.id;
+  }
+
+  if (existing) {
+    await chrome.tabs.group({ tabIds: [tabId], groupId: existing.id });
+  } else {
+    const newGroupId = await chrome.tabs.group({ tabIds: [tabId] });
+    await chrome.tabGroups.update(newGroupId, { title: group.name, color: group.color });
+  }
+}
+
+async function deleteTabFromLocalGroup(groupId, tabUrl) {
+  const { localGroups = [] } = await chrome.storage.local.get('localGroups');
+  const group = localGroups.find(g => g.id === groupId);
+  if (!group) return;
+  group.tabs = group.tabs.filter(t => t.url !== tabUrl);
+  const updated = group.tabs.length > 0
+    ? localGroups
+    : localGroups.filter(g => g.id !== groupId);
+  await chrome.storage.local.set({ localGroups: updated });
+}
+
+async function deleteLocalGroup(groupId) {
+  const { localGroups = [] } = await chrome.storage.local.get('localGroups');
+  await chrome.storage.local.set({ localGroups: localGroups.filter(g => g.id !== groupId) });
+}
+
+async function updateLocalGroupDescription(groupId, description) {
+  const { localGroups = [] } = await chrome.storage.local.get('localGroups');
+  const group = localGroups.find(g => g.id === groupId);
+  if (!group) return;
+  group.description = description;
+  await chrome.storage.local.set({ localGroups });
+}
+
+function formatMonthYear(dateStr) {
+  if (!dateStr) return '';
+  return new Date(dateStr).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+}
+
+/* ----------------------------------------------------------------
    SAVED FOR LATER — chrome.storage.local
 
    Replaces the old server-side SQLite + REST API with Chrome's
@@ -1116,6 +1212,87 @@ function renderArchiveItem(item) {
 
 
 /* ----------------------------------------------------------------
+   SAVED GROUPS — Render
+   ---------------------------------------------------------------- */
+
+function renderSavedGroupCard(group) {
+  const tabs        = group.tabs || [];
+  const color       = CHROME_GROUP_COLORS[group.color] || CHROME_GROUP_COLORS.grey;
+  const isOpen      = chromeTabGroups.some(g => g.title === group.name);
+  const lastActive  = formatMonthYear(group.updatedAt);
+  const description = (group.description || '').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  const tabTitles   = tabs.map(t => (t.title || '').toLowerCase()).join(' ').replace(/"/g, '&quot;');
+
+  const openBadge = isOpen ? `<span class="group-open-badge">Open in Chrome</span>` : '';
+
+  const tabRows = tabs.map(tab => {
+    const label   = cleanTitle(smartTitle(stripTitleNoise(tab.title || ''), tab.url), '');
+    const safeUrl = (tab.url || '').replace(/"/g, '&quot;');
+    const safeId  = group.id.replace(/"/g, '&quot;');
+    let domain = '';
+    try { domain = new URL(tab.url).hostname; } catch {}
+    const faviconUrl = domain ? `https://www.google.com/s2/favicons?domain=${domain}&sz=16` : '';
+    return `<div class="page-chip clickable" data-action="restore-single-tab" data-group-id="${safeId}" data-tab-url="${safeUrl}" title="Restore this tab">
+      ${faviconUrl ? `<img class="chip-favicon" src="${faviconUrl}" alt="" onerror="this.style.display='none'">` : ''}
+      <span class="chip-text">${label}</span>
+      <div class="chip-actions">
+        <button class="chip-action chip-close" data-action="delete-local-tab" data-group-id="${safeId}" data-tab-url="${safeUrl}" title="Remove from group">
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" /></svg>
+        </button>
+      </div>
+    </div>`;
+  }).join('');
+
+  return `
+    <div class="mission-card has-group-color saved-group-card"
+         data-local-group-id="${group.id}"
+         style="--group-color:${color}"
+         data-name="${group.name.toLowerCase().replace(/"/g, '&quot;')}"
+         data-desc="${description.toLowerCase()}"
+         data-tabs="${tabTitles}">
+      <div class="mission-content">
+        <div class="mission-top">
+          <div class="group-color-dot" style="--group-color:${color}"></div>
+          <span class="mission-name">${group.name}</span>
+          <span class="open-tabs-badge">${tabs.length} tab${tabs.length !== 1 ? 's' : ''}</span>
+          ${openBadge}
+          ${lastActive ? `<span class="group-last-active">${lastActive}</span>` : ''}
+        </div>
+        <textarea class="group-description" data-action="update-group-description" data-group-id="${group.id}" placeholder="Add a description…" rows="1">${description}</textarea>
+        <div class="mission-pages">${tabRows}</div>
+        <div class="actions">
+          <button class="action-btn" data-action="restore-group" data-group-id="${group.id}">
+            Resume
+          </button>
+          <button class="action-btn danger" data-action="delete-local-group" data-group-id="${group.id}">
+            Delete group
+          </button>
+        </div>
+      </div>
+    </div>`;
+}
+
+async function renderSavedGroupsSection() {
+  const section    = document.getElementById('savedGroupsSection');
+  const missionsEl = document.getElementById('savedGroupsMissions');
+  const countEl    = document.getElementById('savedGroupsSectionCount');
+  if (!section) return;
+
+  const { localGroups = [] } = await chrome.storage.local.get('localGroups');
+  const groups = localGroups.filter(g => g.tabs && g.tabs.length > 0);
+
+  if (groups.length === 0) {
+    section.style.display = 'none';
+    return;
+  }
+
+  groups.sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+  countEl.textContent  = `${groups.length} group${groups.length !== 1 ? 's' : ''}`;
+  missionsEl.innerHTML = groups.map(g => renderSavedGroupCard(g)).join('');
+  section.style.display = 'block';
+}
+
+/* ----------------------------------------------------------------
    MAIN DASHBOARD RENDERER
    ---------------------------------------------------------------- */
 
@@ -1307,6 +1484,9 @@ async function renderStaticDashboard() {
 
   // --- Check for duplicate Tab Out tabs ---
   checkTabOutDupes();
+
+  // --- Render saved groups section ---
+  await renderSavedGroupsSection();
 
   // --- Render "Saved for Later" column ---
   await renderDeferredColumn();
@@ -1558,6 +1738,49 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
+  // ---- Restore all tabs in a saved local group ----
+  if (action === 'restore-group') {
+    const groupId = actionEl.dataset.groupId;
+    await restoreGroup(groupId);
+    showToast('Group restored');
+    return;
+  }
+
+  // ---- Restore a single tab from a saved local group ----
+  if (action === 'restore-single-tab') {
+    e.stopPropagation();
+    await restoreSingleTab(actionEl.dataset.groupId, actionEl.dataset.tabUrl);
+    return;
+  }
+
+  // ---- Delete a single tab from a saved local group ----
+  if (action === 'delete-local-tab') {
+    e.stopPropagation();
+    await deleteTabFromLocalGroup(actionEl.dataset.groupId, actionEl.dataset.tabUrl);
+    const chip = actionEl.closest('.page-chip');
+    if (chip) {
+      chip.style.transition = 'opacity 0.2s, transform 0.2s';
+      chip.style.opacity    = '0';
+      chip.style.transform  = 'scale(0.9)';
+      setTimeout(() => {
+        chip.remove();
+        const parentCard = actionEl.closest('.mission-card');
+        if (parentCard && parentCard.querySelectorAll('.page-chip').length === 0) {
+          animateCardOut(parentCard);
+        }
+      }, 200);
+    }
+    return;
+  }
+
+  // ---- Delete an entire saved local group ----
+  if (action === 'delete-local-group') {
+    await deleteLocalGroup(actionEl.dataset.groupId);
+    if (card) animateCardOut(card);
+    showToast('Group deleted');
+    return;
+  }
+
   // ---- Close all tabs in a Chrome tab group ----
   if (action === 'close-group-tabs') {
     const stableId = actionEl.dataset.groupStableId;
@@ -1601,6 +1824,47 @@ document.addEventListener('click', async (e) => {
     showToast('All tabs closed. Fresh start.');
     return;
   }
+});
+
+// ---- Saved groups search ----
+document.addEventListener('input', (e) => {
+  if (e.target.id !== 'savedGroupsSearch') return;
+  const q        = e.target.value.trim().toLowerCase();
+  const cards    = document.querySelectorAll('#savedGroupsMissions .saved-group-card');
+  const noRes    = document.getElementById('savedGroupsNoResults');
+  const countEl  = document.getElementById('savedGroupsSectionCount');
+  let visible    = 0;
+
+  cards.forEach(card => {
+    const match = !q ||
+      (card.dataset.name || '').includes(q) ||
+      (card.dataset.desc || '').includes(q) ||
+      (card.dataset.tabs || '').includes(q);
+    card.style.display = match ? '' : 'none';
+    if (match) visible++;
+  });
+
+  if (countEl) countEl.textContent = `${visible} group${visible !== 1 ? 's' : ''}`;
+  if (noRes)   noRes.style.display = visible === 0 ? 'block' : 'none';
+});
+
+// ---- Enter on description field saves and exits ----
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.matches('.group-description')) {
+    e.preventDefault();
+    e.target.blur();
+  }
+});
+
+// ---- Save group description on blur ----
+document.addEventListener('focusout', async (e) => {
+  if (!e.target.matches('.group-description[data-action="update-group-description"]')) return;
+  const groupId = e.target.dataset.groupId;
+  if (!groupId) return;
+  await updateLocalGroupDescription(groupId, e.target.value.trim());
+  // Update data-desc so search stays accurate
+  const card = e.target.closest('.saved-group-card');
+  if (card) card.dataset.desc = e.target.value.trim().toLowerCase();
 });
 
 // ---- Domains / Groups view toggle ----
