@@ -187,9 +187,10 @@ chrome.action.onClicked.addListener((tab) => {
   chrome.sidePanel.open({ windowId: tab.windowId });
 });
 
-chrome.runtime.onInstalled.addListener(async () => {
-  // Clear stale tabIds so extension reload doesn't leave IDs from the previous
-  // session that the prune step would incorrectly remove.
+// Clears all persisted tabIds from localGroups.
+// Tab IDs are session-scoped — on reload or restart they're invalid and would
+// cause the prune step in syncTabGroups to incorrectly remove saved entries.
+async function clearPersistedTabIds() {
   const { localGroups = [] } = await chrome.storage.local.get('localGroups');
   let changed = false;
   for (const g of localGroups) {
@@ -198,7 +199,10 @@ chrome.runtime.onInstalled.addListener(async () => {
     }
   }
   if (changed) await chrome.storage.local.set({ localGroups });
+}
 
+chrome.runtime.onInstalled.addListener(async () => {
+  await clearPersistedTabIds();
   updateBadge();
   await buildTabCache();
   await syncTabGroups();
@@ -207,15 +211,7 @@ chrome.runtime.onInstalled.addListener(async () => {
 // On browser restart, Chrome assigns new tab IDs — clear persisted tabIds so
 // syncTabGroups falls back to URL matching on the first sync of the new session.
 chrome.runtime.onStartup.addListener(async () => {
-  const { localGroups = [] } = await chrome.storage.local.get('localGroups');
-  let changed = false;
-  for (const g of localGroups) {
-    for (const t of g.tabs) {
-      if (t.tabId !== undefined) { delete t.tabId; changed = true; }
-    }
-  }
-  if (changed) await chrome.storage.local.set({ localGroups });
-
+  await clearPersistedTabIds();
   updateBadge();
   await buildTabCache();
   await syncTabGroups();

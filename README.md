@@ -28,6 +28,8 @@ The agent will walk you through it. Takes about 1 minute.
 - **Duplicate detection** flags when you have the same page open twice, with one-click cleanup
 - **Click any tab to jump to it** across windows, no new tab opened
 - **Save for later** bookmark tabs to a checklist before closing them
+- **Saved groups** auto-synced from Chrome's native tab groups — persist as snapshots after the group closes
+- **Folders** organize saved groups into collapsible, drag-to-reorder folders
 - **Localhost grouping** shows port numbers next to each tab so you can tell your vibe coding projects apart
 - **Expandable groups** show the first 8 tabs with a clickable "+N more"
 - **100% local** your data never leaves your machine
@@ -59,15 +61,94 @@ You'll see Tab Out.
 ## How it works
 
 ```
-You open a new tab
-  -> Tab Out shows your open tabs grouped by domain
+You open a new tab (or the side panel)
+  -> Tab Out shows your open tabs grouped by domain or Chrome tab group
   -> Homepages (Gmail, X, etc.) get their own group at the top
   -> Click any tab title to jump to it
   -> Close groups you're done with (swoosh + confetti)
   -> Save tabs for later before closing them
+  -> Chrome tab groups are auto-saved as "saved groups" you can restore later
+  -> Saved groups can be organized into collapsible folders
 ```
 
-Everything runs inside the Chrome extension. No external server, no API calls, no data sent anywhere. Saved tabs are stored in `chrome.storage.local`.
+Everything runs inside the Chrome extension. No external server, no API calls, no data sent anywhere. All data is stored in `chrome.storage.local`.
+
+---
+
+## Architecture
+
+### Storage schema
+
+```javascript
+// Saved tab groups — auto-synced from Chrome's native tab groups
+localGroups: [{
+  id: string,          // stable local ID
+  name: string,        // matches Chrome tab group title
+  color: string,       // Chrome group color
+  createdAt: string,   // ISO date
+  updatedAt: string,
+  description?: string,
+  folderId?: string,   // assigned folder (undefined = ungrouped)
+  tabs: [{
+    url: string,
+    title: string,
+    addedAt: string,
+    tabId?: number,    // present when tab is currently open in Chrome; absent for snapshots
+  }]
+}]
+
+localGroupsOrder: string[]  // ordered list of localGroup IDs (drag-to-reorder)
+
+// Folders for organizing saved groups
+folders: [{
+  id: string,
+  name: string,
+  collapsed: boolean,
+}]
+
+foldersOrder: string[]  // ordered list of folder IDs (drag-to-reorder)
+
+// "Save for later" checklist
+savedTabs: [{
+  id: string,
+  url: string,
+  title: string,
+  savedAt: string,
+  checkedAt?: string,  // present when archived
+}]
+```
+
+### Tab entry lifecycle
+
+A tab entry in `localGroups[].tabs` has two states:
+
+- **Live entry** (`tabId` present): tab is currently open in Chrome inside the group. Subject to pruning if the tab closes while the group is still open.
+- **Snapshot entry** (no `tabId`): persists indefinitely. Used for restoring the group later.
+
+Transitions:
+- Tab opens in Chrome group → `syncTabGroups` adds entry with `tabId`
+- Tab closes while group is open → prune step removes entry
+- Chrome group dissolves → `tabGroups.onRemoved` clears all `tabId` fields → entries become snapshots
+- Browser restart → `onStartup` clears all `tabId` fields (Chrome tab IDs are session-scoped)
+
+### Render paths
+
+Two independent render paths prevent unrelated events from causing full re-renders:
+
+| Path | Trigger | What re-renders |
+|------|---------|-----------------|
+| `scheduleOpenTabsRender()` | `chrome.tabs` events (create, remove, update) | Open tabs section only |
+| `scheduleSavedGroupsRender()` | `chrome.storage.onChanged` for `localGroups`, `folders` | Saved groups section only |
+
+Full `renderDashboard()` is used on explicit user actions (restore group, move to group, etc.).
+
+### Service worker (`background.js`)
+
+The background service worker can be killed by Chrome at any time. On wake-up, `buildTabCache()` reconstructs the in-memory `tabCache` (maps `tabId → { groupId, url, localGroupId }`). Key events handled:
+
+- `tabs.onCreated/onRemoved/onUpdated` — update badge, drive `syncTabGroups`
+- `tabGroups.onRemoved` — clear `tabId` from dissolved group → preserve as snapshot
+- `onInstalled/onStartup` — clear all persisted `tabId` fields, rebuild cache
 
 ---
 
