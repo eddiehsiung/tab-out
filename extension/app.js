@@ -23,10 +23,15 @@
    access to chrome.tabs and chrome.storage. No middleman needed.
    ---------------------------------------------------------------- */
 
+// Detect side panel context
+const IS_PANEL = new URLSearchParams(location.search).has('panel');
+if (IS_PANEL) document.body.classList.add('is-panel');
+
 // All open tabs — populated by fetchOpenTabs()
 let openTabs = [];
 let chromeTabGroups = [];
 let viewMode = 'domains'; // 'domains' | 'groups'
+const expandedGroupIds = new Set(); // saved group cards the user has manually expanded
 
 /**
  * fetchOpenTabs()
@@ -242,6 +247,7 @@ async function restoreGroup(groupId) {
 }
 
 async function restoreSingleTab(groupId, tabUrl) {
+  if (!tabUrl || tabUrl.startsWith('chrome-extension://') || tabUrl.startsWith('chrome://')) return;
   const { localGroups = [] } = await chrome.storage.local.get('localGroups');
   const group = localGroups.find(g => g.id === groupId);
   if (!group) return;
@@ -275,6 +281,17 @@ async function deleteTabFromLocalGroup(groupId, tabUrl) {
   const { localGroups = [] } = await chrome.storage.local.get('localGroups');
   const group = localGroups.find(g => g.id === groupId);
   if (!group) return;
+
+  // Close the Chrome tab if it's currently open
+  const entry = group.tabs.find(t => t.url === tabUrl);
+  if (entry) {
+    try {
+      const allTabs = await chrome.tabs.query({});
+      const match = allTabs.find(t => (entry.tabId && t.id === entry.tabId) || t.url === tabUrl);
+      if (match) await chrome.tabs.remove(match.id);
+    } catch { /* tab already closed */ }
+  }
+
   group.tabs = group.tabs.filter(t => t.url !== tabUrl);
   const updated = group.tabs.length > 0
     ? localGroups
@@ -1259,6 +1276,7 @@ function renderSavedGroupCard(group) {
 
   return `
     <div class="mission-card saved-group-card collapsed"
+         draggable="true"
          data-local-group-id="${group.id}"
          style="--group-color:${color}"
          data-name="${group.name.toLowerCase().replace(/"/g, '&quot;')}"
@@ -1272,10 +1290,11 @@ function renderSavedGroupCard(group) {
             : `<input class="group-name-input" data-action="rename-local-group" data-group-id="${group.id}" value="${group.name.replace(/"/g, '&quot;')}" spellcheck="false">`
           }
           <span class="open-tabs-badge">${tabs.length} tab${tabs.length !== 1 ? 's' : ''}</span>
-          <textarea class="group-description" data-action="update-group-description" data-group-id="${group.id}" placeholder="Add a description…" rows="1">${description}</textarea>
           ${openBadge}
           ${lastActive ? `<span class="group-last-active">${lastActive}</span>` : ''}
           ${CHEVRON}
+          <div class="mission-top-break"></div>
+          <textarea class="group-description" data-action="update-group-description" data-group-id="${group.id}" placeholder="Add a description…" rows="1">${description}</textarea>
         </div>
         <div class="mission-pages">${tabRows}</div>
         <div class="actions">
@@ -1290,13 +1309,36 @@ function renderSavedGroupCard(group) {
     </div>`;
 }
 
+function renderFolderSection(folder, folderGroups) {
+  const CHEVRON = `<svg class="folder-chevron" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5" /></svg>`;
+  const safeName = folder.name.replace(/</g, '&lt;').replace(/"/g, '&quot;');
+  const cards = folder.collapsed ? '' : folderGroups.map(g => renderSavedGroupCard(g)).join('');
+  return `
+    <div class="folder-section${folder.collapsed ? ' collapsed' : ''}" draggable="true" data-folder-id="${folder.id}">
+      <div class="folder-header" data-action="toggle-folder" data-folder-id="${folder.id}">
+        <input class="folder-name-input" data-action="rename-folder" data-folder-id="${folder.id}" value="${safeName}" spellcheck="false">
+        <span class="folder-count">${folderGroups.length} group${folderGroups.length !== 1 ? 's' : ''}</span>
+        ${CHEVRON}
+      </div>
+      <div class="folder-groups${folder.collapsed ? ' collapsed' : ''}" data-folder-id="${folder.id}">
+        ${cards}
+      </div>
+    </div>`;
+}
+
 async function renderSavedGroupsSection() {
   const section    = document.getElementById('savedGroupsSection');
   const missionsEl = document.getElementById('savedGroupsMissions');
   const countEl    = document.getElementById('savedGroupsSectionCount');
   if (!section) return;
 
-  const { localGroups = [] } = await chrome.storage.local.get('localGroups');
+  await fetchOpenTabs();
+
+  const { localGroups = [], localGroupsOrder = [], folders = [], foldersOrder = [] } = await chrome.storage.local.get(['localGroups', 'localGroupsOrder', 'folders', 'foldersOrder']);
+  if (foldersOrder.length > 0) {
+    const pos = new Map(foldersOrder.map((id, i) => [id, i]));
+    folders.sort((a, b) => (pos.has(a.id) ? pos.get(a.id) : Infinity) - (pos.has(b.id) ? pos.get(b.id) : Infinity));
+  }
   const groups = localGroups.filter(g => g.tabs && g.tabs.length > 0);
 
   if (groups.length === 0) {
@@ -1304,14 +1346,35 @@ async function renderSavedGroupsSection() {
     return;
   }
 
-  groups.sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
-  countEl.textContent  = `${groups.length} group${groups.length !== 1 ? 's' : ''}`;
-  missionsEl.innerHTML = groups.map(g => renderSavedGroupCard(g)).join('');
+  if (localGroupsOrder.length > 0) {
+    const pos = new Map(localGroupsOrder.map((id, i) => [id, i]));
+    groups.sort((a, b) => (pos.has(a.id) ? pos.get(a.id) : Infinity) - (pos.has(b.id) ? pos.get(b.id) : Infinity));
+  } else {
+    groups.sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+  }
+  countEl.textContent = `${groups.length} group${groups.length !== 1 ? 's' : ''}`;
+
+  // Partition groups into ungrouped and per-folder buckets
+  const folderIds  = new Set(folders.map(f => f.id));
+  const ungrouped  = groups.filter(g => !g.folderId || !folderIds.has(g.folderId));
+  const byFolder   = new Map(folders.map(f => [f.id, []]));
+  groups.filter(g => g.folderId && byFolder.has(g.folderId)).forEach(g => byFolder.get(g.folderId).push(g));
+
+  missionsEl.innerHTML =
+    ungrouped.map(g => renderSavedGroupCard(g)).join('') +
+    folders.map(f => renderFolderSection(f, byFolder.get(f.id) || [])).join('');
+
+  // Restore expanded state from authoritative Set (never read from DOM)
+  if (expandedGroupIds.size > 0) {
+    document.querySelectorAll('#savedGroupsMissions .saved-group-card').forEach(el => {
+      if (expandedGroupIds.has(el.dataset.localGroupId)) el.classList.remove('collapsed');
+    });
+  }
+
   section.style.display = 'block';
 
-  // Ensure parent openTabsSection is visible even when no tabs are open
-  const openTabsSection = document.getElementById('openTabsSection');
-  if (openTabsSection) openTabsSection.style.display = 'block';
+  // Re-apply search filter if one is active
+  applyGroupSearch();
 }
 
 /* ----------------------------------------------------------------
@@ -1329,7 +1392,7 @@ async function renderSavedGroupsSection() {
  * 5. Updates footer stats
  * 6. Renders the "Saved for Later" checklist
  */
-async function renderStaticDashboard() {
+async function renderStaticDashboard({ savedGroups = true } = {}) {
   // --- Header ---
   const greetingEl = document.getElementById('greeting');
   const dateEl     = document.getElementById('dateDisplay');
@@ -1483,21 +1546,31 @@ async function renderStaticDashboard() {
       tabGroupCards.push({ id: 'ungrouped', name: 'Ungrouped', color: 'grey', tabs: ungroupedTabs });
     }
 
+    // Always keep openTabsSection visible — savedGroupsSection is a child of it.
+    // Only show/hide the open-tabs-specific inner content.
+    const openTabsHeader = openTabsSection?.querySelector('.section-header');
     if (tabGroupCards.length > 0 && openTabsSection) {
       openTabsSectionCount.innerHTML = `${tabGroupCards.length} group${tabGroupCards.length !== 1 ? 's' : ''} &nbsp;&middot;&nbsp; <button class="action-btn close-tabs" data-action="close-all-open-tabs" style="font-size:11px;padding:3px 10px;">${ICONS.close} Close all ${realTabs.length} tabs</button>`;
       openTabsMissionsEl.innerHTML = tabGroupCards.map(g => renderTabGroupCard(g)).join('');
-      openTabsSection.style.display = 'block';
+      if (openTabsHeader) openTabsHeader.style.display = '';
+      openTabsMissionsEl.style.display = '';
     } else if (openTabsSection) {
-      openTabsSection.style.display = 'none';
+      if (openTabsHeader) openTabsHeader.style.display = 'none';
+      openTabsMissionsEl.style.display = 'none';
     }
+    if (openTabsSection) openTabsSection.style.display = 'block';
   } else {
+    const openTabsHeader = openTabsSection?.querySelector('.section-header');
     if (domainGroups.length > 0 && openTabsSection) {
       openTabsSectionCount.innerHTML = `${domainGroups.length} domain${domainGroups.length !== 1 ? 's' : ''} &nbsp;&middot;&nbsp; <button class="action-btn close-tabs" data-action="close-all-open-tabs" style="font-size:11px;padding:3px 10px;">${ICONS.close} Close all ${realTabs.length} tabs</button>`;
       openTabsMissionsEl.innerHTML = domainGroups.map(g => renderDomainCard(g)).join('');
-      openTabsSection.style.display = 'block';
+      if (openTabsHeader) openTabsHeader.style.display = '';
+      openTabsMissionsEl.style.display = '';
     } else if (openTabsSection) {
-      openTabsSection.style.display = 'none';
+      if (openTabsHeader) openTabsHeader.style.display = 'none';
+      openTabsMissionsEl.style.display = 'none';
     }
+    if (openTabsSection) openTabsSection.style.display = 'block';
   }
 
   // --- Footer stats ---
@@ -1507,11 +1580,13 @@ async function renderStaticDashboard() {
   // --- Check for duplicate Tab Out tabs ---
   checkTabOutDupes();
 
-  // --- Render saved groups section ---
-  await renderSavedGroupsSection();
+  if (savedGroups) {
+    // --- Render saved groups section ---
+    await renderSavedGroupsSection();
 
-  // --- Render "Saved for Later" column ---
-  await renderDeferredColumn();
+    // --- Render "Saved for Later" column ---
+    await renderDeferredColumn();
+  }
 }
 
 async function renderDashboard() {
@@ -1593,10 +1668,10 @@ document.addEventListener('click', async (e) => {
       chip.style.transform  = 'scale(0.8)';
       setTimeout(() => {
         chip.remove();
-        // If the card now has no tabs, remove it too
-        const parentCard = document.querySelector('.mission-card:has(.mission-pages:empty)');
-        if (parentCard) animateCardOut(parentCard);
-        document.querySelectorAll('.mission-card').forEach(c => {
+        // If the card now has no open-tab chips, remove it too.
+        // Scoped to #openTabsMissions to avoid matching saved group cards
+        // (which also use .mission-card but have different chip actions).
+        document.querySelectorAll('#openTabsMissions .mission-card').forEach(c => {
           if (c.querySelectorAll('.page-chip[data-action="focus-tab"]').length === 0) {
             animateCardOut(c);
           }
@@ -1827,6 +1902,28 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
+  // ---- Create a new folder ----
+  if (action === 'create-folder') {
+    const name = window.prompt('Folder name:');
+    if (!name?.trim()) return;
+    const { folders = [] } = await chrome.storage.local.get('folders');
+    folders.push({ id: Date.now().toString() + Math.random().toString(36).slice(2), name: name.trim(), collapsed: false });
+    await chrome.storage.local.set({ folders });
+    return;
+  }
+
+  // ---- Toggle folder collapse ----
+  if (action === 'toggle-folder') {
+    if (e.target.closest('[data-action="delete-folder"]')) return;
+    const folderId = actionEl.dataset.folderId;
+    const { folders = [] } = await chrome.storage.local.get('folders');
+    const folder = folders.find(f => f.id === folderId);
+    if (!folder) return;
+    folder.collapsed = !folder.collapsed;
+    await chrome.storage.local.set({ folders });
+    return;
+  }
+
   // ---- Close ALL open tabs ----
   if (action === 'close-all-open-tabs') {
     const allUrls = openTabs
@@ -1849,33 +1946,218 @@ document.addEventListener('click', async (e) => {
 });
 
 // ---- Saved groups search ----
-document.addEventListener('input', (e) => {
-  if (e.target.id !== 'savedGroupsSearch') return;
-  const q        = e.target.value.trim().toLowerCase();
-  const cards    = document.querySelectorAll('#savedGroupsMissions .saved-group-card');
-  const noRes    = document.getElementById('savedGroupsNoResults');
-  const countEl  = document.getElementById('savedGroupsSectionCount');
-  let visible    = 0;
+function applyGroupSearch() {
+  const searchEl = document.getElementById('savedGroupsSearch');
+  if (!searchEl) return;
+  const q       = searchEl.value.trim().toLowerCase();
+  const cards   = document.querySelectorAll('#savedGroupsMissions .saved-group-card');
+  const noRes   = document.getElementById('savedGroupsNoResults');
+  const countEl = document.getElementById('savedGroupsSectionCount');
 
+  if (!q) {
+    // Restore all chips; collapse state comes from expandedGroupIds
+    cards.forEach(card => {
+      card.style.display = '';
+      card.querySelectorAll('.page-chip').forEach(chip => chip.style.display = '');
+      const id = card.dataset.localGroupId;
+      if (expandedGroupIds.has(id)) {
+        card.classList.remove('collapsed');
+      } else {
+        card.classList.add('collapsed');
+      }
+    });
+    // Restore folder sections and their collapsed state
+    document.querySelectorAll('#savedGroupsMissions .folder-section').forEach(f => {
+      f.style.display = '';
+      const groups = f.querySelector('.folder-groups');
+      if (groups) groups.style.display = '';
+    });
+    if (countEl) countEl.textContent = `${cards.length} group${cards.length !== 1 ? 's' : ''}`;
+    if (noRes)   noRes.style.display = 'none';
+    return;
+  }
+
+  // When searching, expand all folder groups so cards are visible
+  document.querySelectorAll('#savedGroupsMissions .folder-groups').forEach(fg => {
+    fg.style.display = '';
+  });
+
+  let visible = 0;
   cards.forEach(card => {
-    const match = !q ||
-      (card.dataset.name || '').includes(q) ||
-      (card.dataset.desc || '').includes(q) ||
-      (card.dataset.tabs || '').includes(q);
-    card.style.display = match ? '' : 'none';
-    if (match) visible++;
+    const nameText = (card.dataset.name || '').toLowerCase();
+    const descText = (card.dataset.desc || '').toLowerCase();
+    let matchCount = 0;
+    card.querySelectorAll('.page-chip').forEach(chip => {
+      const text    = (chip.querySelector('.chip-text')?.textContent || '').toLowerCase();
+      const url     = (chip.dataset.tabUrl || '').toLowerCase();
+      const matches = text.includes(q) || url.includes(q);
+      chip.style.display = matches ? '' : 'none';
+      if (matches) matchCount++;
+    });
+    const cardMatches = matchCount > 0 || nameText.includes(q) || descText.includes(q);
+    if (cardMatches) {
+      card.style.display = '';
+      card.classList.remove('collapsed');
+      visible++;
+    } else {
+      card.style.display = 'none';
+    }
+  });
+
+  // Hide folder sections where all cards are hidden
+  document.querySelectorAll('#savedGroupsMissions .folder-section').forEach(f => {
+    const hasVisible = [...f.querySelectorAll('.saved-group-card')].some(c => c.style.display !== 'none');
+    f.style.display = hasVisible ? '' : 'none';
   });
 
   if (countEl) countEl.textContent = `${visible} group${visible !== 1 ? 's' : ''}`;
   if (noRes)   noRes.style.display = visible === 0 ? 'block' : 'none';
+}
+
+document.addEventListener('input', (e) => {
+  if (e.target.id !== 'savedGroupsSearch') return;
+  applyGroupSearch();
 });
 
 // ---- Toggle saved group card collapse ----
 document.addEventListener('click', (e) => {
-  if (e.target.closest('.group-description')) return; // don't collapse when clicking the textarea
+  if (e.target.closest('.group-description')) return;
+  if (e.target.closest('.group-name-input'))  return;
   const top = e.target.closest('.saved-group-card .mission-top');
   if (!top) return;
-  top.closest('.saved-group-card').classList.toggle('collapsed');
+  const card = top.closest('.saved-group-card');
+  const id   = card.dataset.localGroupId;
+  card.classList.toggle('collapsed');
+  if (card.classList.contains('collapsed')) {
+    expandedGroupIds.delete(id);
+  } else {
+    expandedGroupIds.add(id);
+  }
+});
+
+// ---- Drag-to-reorder saved groups and folders ----
+let dragSrcCard   = null;
+let dragSrcFolder = null;
+
+document.addEventListener('dragstart', (e) => {
+  // Card drag takes priority (cards inside folders are also inside .folder-section)
+  const card = e.target.closest('.saved-group-card');
+  if (card) {
+    dragSrcCard = card;
+    card.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+    return;
+  }
+  const folder = e.target.closest('.folder-section');
+  if (folder) {
+    dragSrcFolder = folder;
+    folder.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+  }
+});
+
+document.addEventListener('dragend', (e) => {
+  const card = e.target.closest('.saved-group-card');
+  if (card) card.classList.remove('dragging');
+  const folder = e.target.closest('.folder-section');
+  if (folder) folder.classList.remove('dragging');
+  clearDropIndicators();
+  dragSrcCard   = null;
+  dragSrcFolder = null;
+});
+
+function clearDropIndicators() {
+  document.querySelectorAll('.saved-group-card.drop-before, .saved-group-card.drop-after')
+    .forEach(c => c.classList.remove('drop-before', 'drop-after'));
+  document.querySelectorAll('.folder-section.folder-drop-target, .folder-section.folder-drop-before, .folder-section.folder-drop-after')
+    .forEach(el => el.classList.remove('folder-drop-target', 'folder-drop-before', 'folder-drop-after'));
+}
+
+function isUpperHalf(e, el) {
+  const { top, height } = el.getBoundingClientRect();
+  return e.clientY < top + height / 2;
+}
+
+document.addEventListener('dragover', (e) => {
+  // Folder reorder
+  if (dragSrcFolder) {
+    const targetFolder = e.target.closest('.folder-section');
+    if (targetFolder && targetFolder !== dragSrcFolder) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      clearDropIndicators();
+      targetFolder.classList.add(isUpperHalf(e, targetFolder) ? 'folder-drop-before' : 'folder-drop-after');
+    }
+    return;
+  }
+
+  if (!dragSrcCard) return;
+
+  // Drop onto folder header to assign group to folder
+  const folderHeader = e.target.closest('.folder-header');
+  if (folderHeader) {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    clearDropIndicators();
+    folderHeader.closest('.folder-section').classList.add('folder-drop-target');
+    return;
+  }
+
+  const card = e.target.closest('.saved-group-card');
+  if (!card || card === dragSrcCard) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
+  clearDropIndicators();
+  card.classList.add(isUpperHalf(e, card) ? 'drop-before' : 'drop-after');
+});
+
+document.addEventListener('drop', async (e) => {
+  // Folder reorder
+  if (dragSrcFolder) {
+    const targetFolder = e.target.closest('.folder-section');
+    clearDropIndicators();
+    if (!targetFolder || targetFolder === dragSrcFolder) return;
+    e.preventDefault();
+    if (isUpperHalf(e, targetFolder)) {
+      targetFolder.before(dragSrcFolder);
+    } else {
+      targetFolder.after(dragSrcFolder);
+    }
+    const container = document.getElementById('savedGroupsMissions');
+    const order = [...container.querySelectorAll(':scope > .folder-section')].map(f => f.dataset.folderId);
+    await chrome.storage.local.set({ foldersOrder: order });
+    return;
+  }
+
+  if (!dragSrcCard) { clearDropIndicators(); return; }
+
+  // Drop onto folder header — assign group to that folder
+  const folderTarget = e.target.closest('.folder-header');
+  if (folderTarget) {
+    clearDropIndicators();
+    e.preventDefault();
+    const folderId = folderTarget.dataset.folderId;
+    const groupId  = dragSrcCard.dataset.localGroupId;
+    const { localGroups = [] } = await chrome.storage.local.get('localGroups');
+    const group = localGroups.find(g => g.id === groupId);
+    if (group) { group.folderId = folderId; await chrome.storage.local.set({ localGroups }); }
+    return;
+  }
+
+  const target = e.target.closest('.saved-group-card');
+  clearDropIndicators();
+  if (!target || target === dragSrcCard) return;
+  e.preventDefault();
+
+  if (isUpperHalf(e, target)) {
+    target.before(dragSrcCard);
+  } else {
+    target.after(dragSrcCard);
+  }
+
+  const container = document.getElementById('savedGroupsMissions');
+  const order = [...container.querySelectorAll('.saved-group-card')].map(c => c.dataset.localGroupId);
+  await chrome.storage.local.set({ localGroupsOrder: order });
 });
 
 // ---- Enter on description field saves and exits ----
@@ -1898,9 +2180,6 @@ document.addEventListener('focusout', async (e) => {
 });
 
 // ---- Rename local group ----
-document.addEventListener('click', (e) => {
-  if (e.target.matches('.group-name-input')) e.stopPropagation(); // don't toggle collapse
-});
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.matches('.group-name-input')) {
@@ -1926,6 +2205,32 @@ document.addEventListener('focusout', async (e) => {
   // Update data-name for search
   const card = e.target.closest('.saved-group-card');
   if (card) card.dataset.name = newName.toLowerCase();
+});
+
+// ---- Rename folder ----
+document.addEventListener('click', (e) => {
+  if (e.target.matches('.folder-name-input')) e.stopPropagation(); // don't toggle collapse
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.matches('.folder-name-input')) {
+    e.preventDefault();
+    e.target.blur();
+  }
+});
+
+document.addEventListener('focusout', async (e) => {
+  if (!e.target.matches('.folder-name-input[data-action="rename-folder"]')) return;
+  const folderId = e.target.dataset.folderId;
+  const newName  = e.target.value.trim();
+  if (!folderId || !newName) return;
+
+  const { folders = [] } = await chrome.storage.local.get('folders');
+  const folder = folders.find(f => f.id === folderId);
+  if (!folder || folder.name === newName) return;
+
+  folder.name = newName;
+  await chrome.storage.local.set({ folders });
 });
 
 // ---- Domains / Groups view toggle ----
@@ -2009,7 +2314,7 @@ function showCtxMenu(x, y, items) {
   const vw = window.innerWidth, vh = window.innerHeight;
   const w = ctxMenu.offsetWidth, h = ctxMenu.offsetHeight;
   ctxMenu.style.left = (x + w > vw ? vw - w - 4 : x) + 'px';
-  ctxMenu.style.top  = (y + h > vh ? vh - h - 4 : y) + 'px';
+  ctxMenu.style.top  = (y + h > vh ? Math.max(4, vh - h - 4) : y) + 'px';
 }
 
 // Build group sub-items from chromeTabGroups
@@ -2023,27 +2328,60 @@ function groupMenuItems(payloadFn) {
   return items;
 }
 
-// Returns menu items for local saved groups
-function localGroupMenuItems(payloadFn, localGroups) {
+// Returns menu items for local saved groups, organized by folder in layout order
+function localGroupMenuItems(payloadFn, localGroups, folders = [], foldersOrder = []) {
   if (!localGroups.length) return [];
+
+  const sortedFolders = [...folders];
+  if (foldersOrder.length > 0) {
+    const pos = new Map(foldersOrder.map((id, i) => [id, i]));
+    sortedFolders.sort((a, b) => (pos.has(a.id) ? pos.get(a.id) : Infinity) - (pos.has(b.id) ? pos.get(b.id) : Infinity));
+  }
+
+  const folderIds = new Set(sortedFolders.map(f => f.id));
+  const ungrouped = localGroups.filter(g => !g.folderId || !folderIds.has(g.folderId));
+  const byFolder  = new Map(sortedFolders.map(f => [f.id, []]));
+  localGroups.filter(g => g.folderId && byFolder.has(g.folderId)).forEach(g => byFolder.get(g.folderId).push(g));
+
   const items = [{ sep: true }, { label: 'Saved groups' }];
-  for (const g of localGroups) {
+
+  for (const g of ungrouped) {
     const color = CHROME_GROUP_COLORS[g.color] || CHROME_GROUP_COLORS.grey;
     items.push({ text: g.name, action: 'ctx-move-to-local-group', payload: payloadFn(g.id), color });
   }
+
+  for (const folder of sortedFolders) {
+    const folderGroups = byFolder.get(folder.id) || [];
+    if (!folderGroups.length) continue;
+    items.push({ label: folder.name });
+    for (const g of folderGroups) {
+      const color = CHROME_GROUP_COLORS[g.color] || CHROME_GROUP_COLORS.grey;
+      items.push({ text: g.name, action: 'ctx-move-to-local-group', payload: payloadFn(g.id), color });
+    }
+  }
+
   return items;
 }
 
 document.addEventListener('contextmenu', async (e) => {
   const chip = e.target.closest('.page-chip[data-tab-id]');
   const savedChip = !chip && e.target.closest('.page-chip[data-action="restore-single-tab"]');
-  const card = !chip && !savedChip && e.target.closest('.mission-card.domain-card');
-  if (!chip && !savedChip && !card) return;
+  const savedGroupCard = !chip && !savedChip && e.target.closest('.saved-group-card');
+  const folderHeader = !chip && !savedChip && !savedGroupCard && e.target.closest('.folder-header');
+  const card = !chip && !savedChip && !savedGroupCard && !folderHeader && e.target.closest('.mission-card.domain-card');
+  if (!chip && !savedChip && !savedGroupCard && !folderHeader && !card) return;
 
   e.preventDefault();
 
-  const { localGroups = [] } = await chrome.storage.local.get('localGroups');
+  const { localGroups = [], folders = [], foldersOrder = [] } = await chrome.storage.local.get(['localGroups', 'folders', 'foldersOrder']);
   const activeLocalGroups = localGroups.filter(g => g.tabs && g.tabs.length > 0);
+
+  // Sort folders in layout order for use throughout this handler
+  const sortedFolders = [...folders];
+  if (foldersOrder.length > 0) {
+    const pos = new Map(foldersOrder.map((id, i) => [id, i]));
+    sortedFolders.sort((a, b) => (pos.has(a.id) ? pos.get(a.id) : Infinity) - (pos.has(b.id) ? pos.get(b.id) : Infinity));
+  }
 
   if (savedChip) {
     const tabUrl      = savedChip.dataset.tabUrl || '';
@@ -2053,9 +2391,33 @@ document.addEventListener('contextmenu', async (e) => {
     const otherGroups = activeLocalGroups.filter(g => g.id !== fromGroupId);
 
     showCtxMenu(e.clientX, e.clientY, [
-      ...localGroupMenuItems(gid => JSON.stringify({ url: tabUrl, title: tabTitle, localGroupId: gid, fromGroupId }), otherGroups),
+      ...localGroupMenuItems(gid => JSON.stringify({ url: tabUrl, title: tabTitle, localGroupId: gid, fromGroupId }), otherGroups, sortedFolders, foldersOrder),
       { sep: true },
       { text: 'Remove from group', action: 'ctx-remove-from-local-group', payload: JSON.stringify({ url: tabUrl, groupId: fromGroupId }), danger: true },
+    ]);
+    return;
+  }
+
+  if (savedGroupCard) {
+    const groupId = savedGroupCard.dataset.localGroupId;
+    const group = localGroups.find(g => g.id === groupId);
+    const items = [{ label: 'Move to folder' }];
+    for (const f of sortedFolders) {
+      items.push({ text: f.name, action: 'ctx-assign-to-folder', payload: JSON.stringify({ groupId, folderId: f.id }) });
+    }
+    items.push({ text: '+ New folder', action: 'ctx-new-folder-assign', payload: JSON.stringify({ groupId }) });
+    if (group?.folderId) {
+      items.push({ sep: true });
+      items.push({ text: 'Remove from folder', action: 'ctx-assign-to-folder', payload: JSON.stringify({ groupId, folderId: null }), danger: true });
+    }
+    showCtxMenu(e.clientX, e.clientY, items);
+    return;
+  }
+
+  if (folderHeader) {
+    const folderId = folderHeader.dataset.folderId;
+    showCtxMenu(e.clientX, e.clientY, [
+      { text: 'Delete folder', action: 'ctx-delete-folder', payload: JSON.stringify({ folderId }), danger: true },
     ]);
     return;
   }
@@ -2068,7 +2430,7 @@ document.addEventListener('contextmenu', async (e) => {
 
     showCtxMenu(e.clientX, e.clientY, [
       ...groupMenuItems(gid => JSON.stringify({ tabId, gid: String(gid) })),
-      ...localGroupMenuItems(gid => JSON.stringify({ url: tabUrl, title: tabTitle, localGroupId: gid }), activeLocalGroups),
+      ...localGroupMenuItems(gid => JSON.stringify({ url: tabUrl, title: tabTitle, localGroupId: gid }), activeLocalGroups, sortedFolders, foldersOrder),
       { sep: true },
       { text: 'Save for later', action: 'ctx-save-later', payload: JSON.stringify({ url: tabUrl, title: tabTitle }) },
       { text: 'Close tab',      action: 'ctx-close-tab',  payload: JSON.stringify({ url: tabUrl }), danger: true },
@@ -2081,14 +2443,13 @@ document.addEventListener('contextmenu', async (e) => {
     });
     const tabIds = [...new Set(domainTabs.map(t => t.id))];
 
-    // For domain→local group, we need url+title pairs
     const tabPairs = domainTabs
       .filter((t, i, arr) => arr.findIndex(x => x.url === t.url) === i)
       .map(t => ({ url: t.url, title: t.title || t.url }));
 
     showCtxMenu(e.clientX, e.clientY, [
       ...groupMenuItems(gid => JSON.stringify({ tabIds: JSON.stringify(tabIds), gid: String(gid) })),
-      ...localGroupMenuItems(gid => JSON.stringify({ tabPairs: JSON.stringify(tabPairs), localGroupId: gid }), activeLocalGroups),
+      ...localGroupMenuItems(gid => JSON.stringify({ tabPairs: JSON.stringify(tabPairs), localGroupId: gid }), activeLocalGroups, sortedFolders, foldersOrder),
       { sep: true },
       { text: `Close all (${tabIds.length})`, action: 'ctx-close-domain', payload: JSON.stringify({ tabIds: JSON.stringify(tabIds) }), danger: true },
     ]);
@@ -2196,6 +2557,41 @@ document.addEventListener('click', async (e) => {
     await chrome.storage.local.set({ localGroups });
     await renderDashboard();
   }
+
+  if (action === 'ctx-assign-to-folder') {
+    const { groupId, folderId } = payload;
+    const { localGroups = [] } = await chrome.storage.local.get('localGroups');
+    const group = localGroups.find(g => g.id === groupId);
+    if (!group) return;
+    if (folderId === null) delete group.folderId;
+    else group.folderId = folderId;
+    await chrome.storage.local.set({ localGroups });
+    return;
+  }
+
+  if (action === 'ctx-delete-folder') {
+    const { folderId } = payload;
+    const { folders = [], localGroups = [] } = await chrome.storage.local.get(['folders', 'localGroups']);
+    const folderObj = folders.find(f => f.id === folderId);
+    if (!folderObj) return;
+    if (!confirm(`Delete folder "${folderObj.name}"? Groups will become ungrouped.`)) return;
+    for (const g of localGroups) { if (g.folderId === folderId) delete g.folderId; }
+    await chrome.storage.local.set({ folders: folders.filter(f => f.id !== folderId), localGroups });
+    return;
+  }
+
+  if (action === 'ctx-new-folder-assign') {
+    const { groupId } = payload;
+    const name = window.prompt('New folder name:');
+    if (!name?.trim()) return;
+    const { folders = [], localGroups = [] } = await chrome.storage.local.get(['folders', 'localGroups']);
+    const newFolder = { id: Date.now().toString() + Math.random().toString(36).slice(2), name: name.trim(), collapsed: false };
+    folders.push(newFolder);
+    const group = localGroups.find(g => g.id === groupId);
+    if (group) group.folderId = newFolder.id;
+    await chrome.storage.local.set({ folders, localGroups });
+    return;
+  }
 });
 
 document.addEventListener('keydown', (e) => {
@@ -2206,10 +2602,56 @@ document.addEventListener('keydown', (e) => {
 /* ----------------------------------------------------------------
    INITIALIZE
    ---------------------------------------------------------------- */
+let renderTimer = null;
+function scheduleRender() {
+  clearTimeout(renderTimer);
+  renderTimer = setTimeout(() => renderDashboard(), 150);
+}
+
+// Re-renders only the open tabs section (not saved groups).
+// Used by tab events so that Gmail navigations and unrelated tab activity
+// never touch the saved groups DOM.
+let openTabsTimer = null;
+function scheduleOpenTabsRender() {
+  clearTimeout(openTabsTimer);
+  openTabsTimer = setTimeout(() => renderStaticDashboard({ savedGroups: false }), 150);
+}
+
+// Re-renders only the saved groups section.
+// Used by storage.onChanged so only data-driven changes update saved groups.
+let savedGroupsTimer = null;
+function scheduleSavedGroupsRender() {
+  clearTimeout(savedGroupsTimer);
+  savedGroupsTimer = setTimeout(() => renderSavedGroupsSection(), 150);
+}
+
 renderDashboard();
 
-chrome.tabs.onCreated.addListener(() => renderDashboard());
-chrome.tabs.onRemoved.addListener(() => renderDashboard());
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.status === 'complete') renderDashboard();
+const pendingNewTabs = new Set();
+
+chrome.tabs.onRemoved.addListener((tabId) => { pendingNewTabs.delete(tabId); scheduleOpenTabsRender(); });
+chrome.tabs.onCreated.addListener((tab) => { pendingNewTabs.add(tab.id); scheduleOpenTabsRender(); });
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (pendingNewTabs.has(tabId) && changeInfo.status === 'complete') {
+    const url = tab.url || '';
+    const isReal = url && !url.startsWith('chrome://') && !url.startsWith('chrome-extension://') && !url.startsWith('about:');
+    if (isReal) pendingNewTabs.delete(tabId);
+    scheduleOpenTabsRender();
+  }
+});
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local') return;
+  if ('folders' in changes) { scheduleSavedGroupsRender(); return; }
+  if ('localGroups' in changes) {
+    const prev = changes.localGroups.oldValue || [];
+    const next = changes.localGroups.newValue || [];
+    if (prev.length !== next.length) { scheduleSavedGroupsRender(); return; }
+    const structureChanged = next.some(g => {
+      const p = prev.find(p => p.id === g.id);
+      return !p ||
+        (p.tabs?.length ?? 0) !== (g.tabs?.length ?? 0) ||
+        p.folderId !== g.folderId;
+    });
+    if (structureChanged) scheduleSavedGroupsRender();
+  }
 });

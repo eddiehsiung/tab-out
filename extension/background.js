@@ -15,17 +15,10 @@
 
 // ─── Badge updater ────────────────────────────────────────────────────────────
 
-/**
- * updateBadge()
- *
- * Counts open real-web tabs and updates the extension's toolbar badge.
- * "Real" tabs = not chrome://, not extension pages, not about:blank.
- */
 async function updateBadge() {
   try {
     const tabs = await chrome.tabs.query({});
 
-    // Only count actual web pages — skip browser internals and extension pages
     const count = tabs.filter(t => {
       const url = t.url || '';
       return (
@@ -37,25 +30,22 @@ async function updateBadge() {
       );
     }).length;
 
-    // Don't show "0" — an empty badge is cleaner
     await chrome.action.setBadgeText({ text: count > 0 ? String(count) : '' });
 
     if (count === 0) return;
 
-    // Pick badge color based on workload level
     let color;
     if (count <= 10) {
-      color = '#3d7a4a'; // Green — you're in control
+      color = '#3d7a4a';
     } else if (count <= 20) {
-      color = '#b8892e'; // Amber — things are piling up
+      color = '#b8892e';
     } else {
-      color = '#b35a5a'; // Red — time to focus and close some tabs
+      color = '#b35a5a';
     }
 
     await chrome.action.setBadgeBackgroundColor({ color });
 
   } catch {
-    // If something goes wrong, clear the badge rather than show stale data
     chrome.action.setBadgeText({ text: '' });
   }
 }
@@ -65,9 +55,13 @@ async function updateBadge() {
 /**
  * syncTabGroups()
  *
- * Merges currently open Chrome tab groups into localGroups in storage.
- * Matching is by group name — same name = same local group (merge tabs).
- * Local groups are never deleted here; they persist until the user prunes them.
+ * Reconciles currently open Chrome tab groups with localGroups in storage.
+ * Matching priority per tab: tabId first → URL fallback → add new entry.
+ *
+ * After merging, prunes entries that have a tabId not present in the active
+ * Chrome group — those tabs were closed while the group was still open.
+ * Entries without tabId (saved from a previous session or dissolved group)
+ * are never pruned.
  */
 async function syncTabGroups() {
   try {
@@ -81,6 +75,7 @@ async function syncTabGroups() {
       const realTabs = groupTabs.filter(t => {
         const url = t.url || '';
         return (
+          url &&
           !url.startsWith('chrome://') &&
           !url.startsWith('chrome-extension://') &&
           !url.startsWith('about:')
@@ -105,19 +100,46 @@ async function syncTabGroups() {
         local.updatedAt = new Date().toISOString();
       }
 
-      // Merge by URL: add new tabs, update titles of existing ones
-      const urlMap = new Map(local.tabs.map(t => [t.url, t]));
+      const tabIdMap = new Map(local.tabs.filter(t => t.tabId).map(t => [t.tabId, t]));
+      const urlMap   = new Map(local.tabs.map(t => [t.url, t]));
+
       for (const tab of realTabs) {
-        if (urlMap.has(tab.url)) {
-          urlMap.get(tab.url).title = tab.title || tab.url;
+        const byTabId = tab.id ? tabIdMap.get(tab.id) : null;
+        if (byTabId) {
+          // Known live tab — update URL and title in place
+          if (byTabId.url !== tab.url) {
+            urlMap.delete(byTabId.url);
+            byTabId.url = tab.url;
+            urlMap.set(tab.url, byTabId);
+          }
+          byTabId.title = tab.title || tab.url;
         } else {
-          local.tabs.push({
-            url:     tab.url,
-            title:   tab.title || tab.url,
-            addedAt: new Date().toISOString(),
-          });
+          const byUrl = urlMap.get(tab.url);
+          if (byUrl) {
+            // Existing saved entry — associate the live tabId
+            byUrl.tabId = tab.id;
+            byUrl.title = tab.title || tab.url;
+          } else {
+            // Genuinely new tab
+            const entry = {
+              tabId:   tab.id,
+              url:     tab.url,
+              title:   tab.title || tab.url,
+              addedAt: new Date().toISOString(),
+            };
+            local.tabs.push(entry);
+            if (tab.id) tabIdMap.set(tab.id, entry);
+            urlMap.set(tab.url, entry);
+          }
         }
       }
+
+      // Prune entries whose tab was individually closed (tabId not in active Chrome group).
+      // tabGroups.onRemoved clears tabIds before this runs for group dissolution,
+      // so snapshot entries (no tabId) are never pruned.
+      const activeTabIds = new Set(realTabs.filter(t => t.id).map(t => t.id));
+      local.tabs = local.tabs.filter(t => !t.tabId || activeTabIds.has(t.tabId));
+
     }
 
     await chrome.storage.local.set({ localGroups });
@@ -126,40 +148,29 @@ async function syncTabGroups() {
   }
 }
 
-// ─── Sync mode: in-memory tab cache ──────────────────────────────────────────
-// Maps tabId → { groupId, url } so we can detect closes and navigations.
-// Rebuilt on each syncTabGroups() call and kept current via onUpdated.
+// ─── In-memory tab cache ──────────────────────────────────────────────────────
+// Maps tabId → { groupId, url, localGroupId }
+// localGroupId is the stable local group ID resolved when the tab joins a Chrome group.
+// Rebuilt on service worker startup via buildTabCache().
 const tabCache = new Map();
 
 async function buildTabCache() {
-  const allTabs = await chrome.tabs.query({});
+  const [allTabs, chromeGroups, { localGroups = [] }] = await Promise.all([
+    chrome.tabs.query({}),
+    chrome.tabGroups.query({}),
+    chrome.storage.local.get('localGroups'),
+  ]);
+  const chromeToLocalId = new Map(
+    chromeGroups.map(cg => {
+      const local = localGroups.find(g => g.name === cg.title);
+      return [cg.id, local?.id ?? null];
+    })
+  );
   tabCache.clear();
   for (const tab of allTabs) {
-    tabCache.set(tab.id, { groupId: tab.groupId ?? -1, url: tab.url });
-  }
-}
-
-/**
- * removeTabFromLocalGroup(chromeGroupId, url)
- *
- * If a local group with syncMode:true maps to the given Chrome group,
- * removes the URL from that local group.
- */
-async function removeTabFromLocalGroup(chromeGroupId, url) {
-  if (!chromeGroupId || chromeGroupId === -1 || !url) return;
-  try {
-    const [{ localGroups = [] }, chromeGroups] = await Promise.all([
-      chrome.storage.local.get('localGroups'),
-      chrome.tabGroups.query({}),
-    ]);
-    const cg    = chromeGroups.find(g => g.id === chromeGroupId);
-    if (!cg) return;
-    const local = localGroups.find(g => g.name === cg.title);
-    if (!local) return;
-    local.tabs = local.tabs.filter(t => t.url !== url);
-    await chrome.storage.local.set({ localGroups });
-  } catch (err) {
-    console.error('[tab-out] removeTabFromLocalGroup failed:', err);
+    const groupId      = tab.groupId ?? -1;
+    const localGroupId = groupId !== -1 ? (chromeToLocalId.get(groupId) ?? null) : null;
+    tabCache.set(tab.id, { groupId, url: tab.url, localGroupId });
   }
 }
 
@@ -172,53 +183,144 @@ function scheduleSyncTabGroups() {
 
 // ─── Event listeners ──────────────────────────────────────────────────────────
 
-chrome.runtime.onInstalled.addListener(async () => {
-  updateBadge();
-  await syncTabGroups();
-  await buildTabCache();
+chrome.action.onClicked.addListener((tab) => {
+  chrome.sidePanel.open({ windowId: tab.windowId });
 });
 
-chrome.runtime.onStartup.addListener(async () => {
+chrome.runtime.onInstalled.addListener(async () => {
+  // Clear stale tabIds so extension reload doesn't leave IDs from the previous
+  // session that the prune step would incorrectly remove.
+  const { localGroups = [] } = await chrome.storage.local.get('localGroups');
+  let changed = false;
+  for (const g of localGroups) {
+    for (const t of g.tabs) {
+      if (t.tabId !== undefined) { delete t.tabId; changed = true; }
+    }
+  }
+  if (changed) await chrome.storage.local.set({ localGroups });
+
   updateBadge();
-  await syncTabGroups();
   await buildTabCache();
+  await syncTabGroups();
+});
+
+// On browser restart, Chrome assigns new tab IDs — clear persisted tabIds so
+// syncTabGroups falls back to URL matching on the first sync of the new session.
+chrome.runtime.onStartup.addListener(async () => {
+  const { localGroups = [] } = await chrome.storage.local.get('localGroups');
+  let changed = false;
+  for (const g of localGroups) {
+    for (const t of g.tabs) {
+      if (t.tabId !== undefined) { delete t.tabId; changed = true; }
+    }
+  }
+  if (changed) await chrome.storage.local.set({ localGroups });
+
+  updateBadge();
+  await buildTabCache();
+  await syncTabGroups();
 });
 
 chrome.tabs.onCreated.addListener((tab) => {
   updateBadge();
-  tabCache.set(tab.id, { groupId: tab.groupId ?? -1, url: tab.url });
+  tabCache.set(tab.id, { groupId: tab.groupId ?? -1, url: tab.url, localGroupId: null });
 });
 
-chrome.tabs.onRemoved.addListener(async (tabId) => {
+chrome.tabs.onRemoved.addListener((tabId) => {
   updateBadge();
   const cached = tabCache.get(tabId);
   tabCache.delete(tabId);
-  if (cached) await removeTabFromLocalGroup(cached.groupId, cached.url);
+  // Only sync if we know this tab was in a Chrome group — prevents spurious prune
+  // runs when tabCache is empty (SW just woke up) and we can't tell if the closed
+  // tab was grouped or not. Ungrouped tab closes should never touch saved groups.
+  if (cached && cached.groupId !== -1) {
+    scheduleSyncTabGroups();
+  }
 });
 
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   updateBadge();
 
-  const cached = tabCache.get(tabId) || { groupId: -1, url: '' };
+  const cached = tabCache.get(tabId) || { groupId: tab.groupId ?? -1, url: tab.url || '', localGroupId: null };
 
-  // Tab navigated to a new URL while inside a synced group
-  if ('url' in changeInfo && cached.groupId && cached.groupId !== -1) {
-    await removeTabFromLocalGroup(cached.groupId, cached.url);
-    // New URL will be picked up by the next syncTabGroups call
+  // Tab joined or left a Chrome group — resolve and cache the local group ID
+  if ('groupId' in changeInfo) {
+    const newGroupId = changeInfo.groupId ?? -1;
+    cached.groupId = newGroupId;
+    if (newGroupId !== -1) {
+      try {
+        const [chromeGroups, { localGroups = [] }] = await Promise.all([
+          chrome.tabGroups.query({}),
+          chrome.storage.local.get('localGroups'),
+        ]);
+        const cg = chromeGroups.find(g => g.id === newGroupId);
+        cached.localGroupId = (cg && localGroups.find(g => g.name === cg.title)?.id) ?? null;
+      } catch { cached.localGroupId = null; }
+    } else {
+      cached.localGroupId = null;
+    }
+    scheduleSyncTabGroups();
   }
 
-  // Update cache
-  if ('groupId' in changeInfo) cached.groupId = changeInfo.groupId ?? -1;
-  if ('url'     in changeInfo) cached.url     = changeInfo.url;
-  tabCache.set(tabId, cached);
+  // Sync after page load for any tab in a Chrome group — ensures the real URL is
+  // captured even if sync fired earlier when the tab still showed chrome://newtab/.
+  if (changeInfo.status === 'complete' && cached.groupId !== -1) {
+    scheduleSyncTabGroups();
+  }
 
-  if ('groupId' in changeInfo) scheduleSyncTabGroups();
+  // Tab navigated — update URL by tabId (not URL), avoiding duplicate entries
+  if (cached.localGroupId) {
+    if ('url' in changeInfo && changeInfo.url !== cached.url) {
+      try {
+        const { localGroups = [] } = await chrome.storage.local.get('localGroups');
+        const local = localGroups.find(g => g.id === cached.localGroupId);
+        const entry = local?.tabs.find(t => t.tabId === tabId);
+        if (entry) {
+          entry.url = changeInfo.url;
+          await chrome.storage.local.set({ localGroups });
+        }
+      } catch (err) { console.error('[tab-out] url update failed:', err); }
+    }
+
+    const newTitle = changeInfo.title || (changeInfo.status === 'complete' ? tab.title : null);
+    if (newTitle) {
+      try {
+        const { localGroups = [] } = await chrome.storage.local.get('localGroups');
+        const local = localGroups.find(g => g.id === cached.localGroupId);
+        const entry = local?.tabs.find(t => t.tabId === tabId);
+        if (entry && entry.title !== newTitle) {
+          entry.title = newTitle;
+          await chrome.storage.local.set({ localGroups });
+        }
+      } catch (err) { console.error('[tab-out] title update failed:', err); }
+    }
+  }
+
+  if ('url' in changeInfo) cached.url = changeInfo.url;
+  tabCache.set(tabId, cached);
 });
 
 chrome.tabGroups.onCreated.addListener(() => scheduleSyncTabGroups());
 chrome.tabGroups.onUpdated.addListener(() => scheduleSyncTabGroups());
 
+// When a Chrome group dissolves, clear tabIds from its local group entries.
+// This turns them from "live tab" entries into plain saved URLs that syncTabGroups
+// will never prune — preserving the group as a restorable snapshot.
+chrome.tabGroups.onRemoved.addListener(async (group) => {
+  if (!group.title) return;
+  try {
+    const { localGroups = [] } = await chrome.storage.local.get('localGroups');
+    const local = localGroups.find(g => g.name === group.title);
+    if (!local) return;
+    let changed = false;
+    for (const t of local.tabs) {
+      if (t.tabId !== undefined) { delete t.tabId; changed = true; }
+    }
+    if (changed) await chrome.storage.local.set({ localGroups });
+  } catch (err) { console.error('[tab-out] tabGroups.onRemoved failed:', err); }
+});
+
 // ─── Initial run ─────────────────────────────────────────────────────────────
 
 updateBadge();
-syncTabGroups().then(() => buildTabCache());
+buildTabCache().then(() => syncTabGroups());
