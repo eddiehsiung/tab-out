@@ -1,16 +1,39 @@
 /* ================================================================
-   Tab Out — Dashboard App (Pure Extension Edition)
+   Tab Out — Side Panel / New Tab Dashboard
 
-   This file is the brain of the dashboard. Now that the dashboard
-   IS the extension page (not inside an iframe), it can call
-   chrome.tabs and chrome.storage directly — no postMessage bridge needed.
+   Runs as the extension's side panel (and new tab page). Has direct
+   access to chrome.tabs, chrome.tabGroups, and chrome.storage — no
+   postMessage bridge needed.
 
-   What this file does:
-   1. Reads open browser tabs directly via chrome.tabs.query()
-   2. Groups tabs by domain with a landing pages category
-   3. Renders domain cards, banners, and stats
-   4. Handles all user actions (close tabs, save for later, focus tab)
-   5. Stores "Saved for Later" tabs in chrome.storage.local (no server)
+   RENDER PATHS
+   Two independent schedulers prevent unrelated events from causing
+   full re-renders:
+
+     scheduleOpenTabsRender()    — fired by chrome.tabs events
+                                   re-renders open tabs section only
+     scheduleSavedGroupsRender() — fired by chrome.storage.onChanged
+                                   re-renders saved groups section only
+
+   Full renderDashboard() is used only on explicit user actions
+   (restore group, move to group, etc.).
+
+   STORAGE SCHEMA  (chrome.storage.local)
+     localGroups      — saved tab groups (see tab entry lifecycle below)
+     localGroupsOrder — drag-to-reorder ordering of group IDs
+     folders          — folder objects { id, name, collapsed }
+     foldersOrder     — drag-to-reorder ordering of folder IDs
+     savedTabs        — "save for later" checklist items
+
+   TAB ENTRY LIFECYCLE  (entries inside localGroups[].tabs)
+     Live entry    (tabId present) — tab is currently open in Chrome;
+                                     pruned if tab closes while group is open
+     Snapshot entry (no tabId)    — persists indefinitely; used to restore
+                                     the group later
+
+     tabGroups.onRemoved  → background.js clears tabId from all entries
+                            → live entries become snapshots (group preserved)
+     onStartup/onInstalled → background.js clears all tabId fields
+                            → forces URL-based re-association on first sync
    ================================================================ */
 
 'use strict';
@@ -2639,6 +2662,9 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     scheduleOpenTabsRender();
   }
 });
+// Only re-render saved groups for structural changes — tab count, folder assignment,
+// or group count. Skips title/URL/description updates and reorder-only changes
+// (localGroupsOrder, foldersOrder) to avoid flicker on every background sync.
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
   if ('folders' in changes) { scheduleSavedGroupsRender(); return; }
