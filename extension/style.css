@@ -262,18 +262,17 @@ header {
   margin-bottom: 40px;
 }
 
-/* Saved groups use a stable single-column stack — multi-column reflows
-   too aggressively when cards expand/collapse */
+/* Saved groups use CSS grid — stable layout when cards expand/collapse,
+   avoids the reflow jank of CSS multi-column */
 #savedGroupsMissions {
-  columns: unset;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+  align-items: flex-start;
 }
 
-#savedGroupsMissions .mission-card {
-  break-inside: unset;
-  margin-bottom: 0;
+#savedGroupsMissions > .folder-section {
+  grid-column: 1 / -1;
 }
 
 .mission-card {
@@ -1433,7 +1432,7 @@ body.is-panel .dashboard-columns { flex-direction: column; width: 100%; }
 body.is-panel .active-section    { min-width: 0; width: 100%; }
 body.is-panel .deferred-column   { width: 100%; position: static; max-height: none; }
 body.is-panel .missions          { columns: 1; width: 100%; }
-body.is-panel #savedGroupsMissions { gap: 6px; width: 100%; }
+body.is-panel #savedGroupsMissions { display: flex; flex-direction: column; align-items: stretch; gap: 6px; width: 100%; }
 body.is-panel .section-header    { flex-wrap: wrap; gap: 8px; }
 body.is-panel .section-count     { width: 100%; }
 body.is-panel .saved-groups-meta { width: 100%; }
@@ -1542,8 +1541,11 @@ body.is-panel .chip-text  { white-space: nowrap; overflow: hidden; text-overflow
 
 
 .folder-groups {
-  padding-left: 12px;
-  padding-top: 4px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+  align-items: flex-start;
+  padding-top: 8px;
 }
 .folder-groups.collapsed { display: none; }
 

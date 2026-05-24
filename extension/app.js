@@ -54,7 +54,9 @@ if (IS_PANEL) document.body.classList.add('is-panel');
 let openTabs = [];
 let chromeTabGroups = [];
 let viewMode = 'domains'; // 'domains' | 'groups'
-const expandedGroupIds = new Set(); // saved group cards the user has manually expanded
+const expandedGroupIds   = new Set(); // panel: group cards the user has manually expanded
+const collapsedGroupIds  = new Set(); // full-page: group cards the user has manually collapsed
+const collapsedFolderIds = new Set(); // full-page: folders the user has manually collapsed
 let savedFolderCount = 0; // kept in sync by renderSavedGroupsSection; used by applyGroupSearch
 
 /**
@@ -1278,10 +1280,10 @@ function renderSavedGroupCard(group) {
 
   const openBadge = isOpen ? `<span class="group-open-badge">Open in Chrome</span>` : '';
 
-  const tabRows = tabs.map(tab => {
+  const safeId = group.id.replace(/"/g, '&quot;');
+  const buildTabChip = tab => {
     const label   = cleanTitle(smartTitle(stripTitleNoise(tab.title || ''), tab.url), '');
     const safeUrl = (tab.url || '').replace(/"/g, '&quot;');
-    const safeId  = group.id.replace(/"/g, '&quot;');
     let domain = '';
     try { domain = new URL(tab.url).hostname; } catch {}
     const faviconUrl = domain ? `https://www.google.com/s2/favicons?domain=${domain}&sz=16` : '';
@@ -1294,12 +1296,22 @@ function renderSavedGroupCard(group) {
         </button>
       </div>
     </div>`;
-  }).join('');
+  };
+
+  const visibleTabs = tabs.slice(0, 10);
+  const hiddenTabs  = tabs.slice(10);
+  const tabRows = visibleTabs.map(buildTabChip).join('') +
+    (hiddenTabs.length > 0
+      ? `<div class="page-chips-overflow" style="display:none">${hiddenTabs.map(buildTabChip).join('')}</div>
+         <div class="page-chip page-chip-overflow clickable" data-action="expand-chips">
+           <span class="chip-text">+${hiddenTabs.length} more</span>
+         </div>`
+      : '');
 
   const CHEVRON = `<svg class="group-chevron" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5" /></svg>`;
 
   return `
-    <div class="mission-card saved-group-card collapsed"
+    <div class="mission-card saved-group-card"
          draggable="true"
          data-local-group-id="${group.id}"
          style="--group-color:${color}"
@@ -1335,16 +1347,18 @@ function renderSavedGroupCard(group) {
 
 function renderFolderSection(folder, folderGroups) {
   const CHEVRON = `<svg class="folder-chevron" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5" /></svg>`;
+  const isPanel    = document.body.classList.contains('is-panel');
+  const isCollapsed = isPanel ? !!folder.collapsed : collapsedFolderIds.has(folder.id);
   const safeName = folder.name.replace(/</g, '&lt;').replace(/"/g, '&quot;');
-  const cards = folder.collapsed ? '' : folderGroups.map(g => renderSavedGroupCard(g)).join('');
+  const cards = folderGroups.map(g => renderSavedGroupCard(g)).join('');
   return `
-    <div class="folder-section${folder.collapsed ? ' collapsed' : ''}" draggable="true" data-folder-id="${folder.id}">
+    <div class="folder-section${isCollapsed ? ' collapsed' : ''}" draggable="true" data-folder-id="${folder.id}">
       <div class="folder-header" data-action="toggle-folder" data-folder-id="${folder.id}">
         <input class="folder-name-input" data-action="rename-folder" data-folder-id="${folder.id}" value="${safeName}" spellcheck="false">
         <span class="folder-count">${folderGroups.length} group${folderGroups.length !== 1 ? 's' : ''}</span>
         ${CHEVRON}
       </div>
-      <div class="folder-groups${folder.collapsed ? ' collapsed' : ''}" data-folder-id="${folder.id}">
+      <div class="folder-groups${isCollapsed ? ' collapsed' : ''}" data-folder-id="${folder.id}">
         ${cards}
       </div>
     </div>`;
@@ -1390,12 +1404,16 @@ async function renderSavedGroupsSection() {
     ungrouped.map(g => renderSavedGroupCard(g)).join('') +
     folders.map(f => renderFolderSection(f, byFolder.get(f.id) || [])).join('');
 
-  // Restore expanded state from authoritative Set (never read from DOM)
-  if (expandedGroupIds.size > 0) {
-    document.querySelectorAll('#savedGroupsMissions .saved-group-card').forEach(el => {
-      if (expandedGroupIds.has(el.dataset.localGroupId)) el.classList.remove('collapsed');
-    });
-  }
+  // Apply collapse state from authoritative Sets (never read from DOM)
+  const isPanel = document.body.classList.contains('is-panel');
+  document.querySelectorAll('#savedGroupsMissions .saved-group-card').forEach(el => {
+    const id = el.dataset.localGroupId;
+    if (isPanel) {
+      if (!expandedGroupIds.has(id)) el.classList.add('collapsed');
+    } else {
+      if (collapsedGroupIds.has(id)) el.classList.add('collapsed');
+    }
+  });
 
   section.style.display = 'block';
 
@@ -1942,11 +1960,27 @@ document.addEventListener('click', async (e) => {
   if (action === 'toggle-folder') {
     if (e.target.closest('[data-action="delete-folder"]')) return;
     const folderId = actionEl.dataset.folderId;
-    const { folders = [] } = await chrome.storage.local.get('folders');
-    const folder = folders.find(f => f.id === folderId);
-    if (!folder) return;
-    folder.collapsed = !folder.collapsed;
-    await chrome.storage.local.set({ folders });
+    const isPanel  = document.body.classList.contains('is-panel');
+    if (isPanel) {
+      const { folders = [] } = await chrome.storage.local.get('folders');
+      const folder = folders.find(f => f.id === folderId);
+      if (!folder) return;
+      folder.collapsed = !folder.collapsed;
+      await chrome.storage.local.set({ folders });
+    } else {
+      const sectionEl = document.querySelector(`.folder-section[data-folder-id="${folderId}"]`);
+      if (!sectionEl) return;
+      const groupsEl = sectionEl.querySelector('.folder-groups');
+      if (collapsedFolderIds.has(folderId)) {
+        collapsedFolderIds.delete(folderId);
+        sectionEl.classList.remove('collapsed');
+        if (groupsEl) groupsEl.classList.remove('collapsed');
+      } else {
+        collapsedFolderIds.add(folderId);
+        sectionEl.classList.add('collapsed');
+        if (groupsEl) groupsEl.classList.add('collapsed');
+      }
+    }
     return;
   }
 
@@ -1981,15 +2015,18 @@ function applyGroupSearch() {
   const countEl = document.getElementById('savedGroupsSectionCount');
 
   if (!q) {
-    // Restore all chips; collapse state comes from expandedGroupIds
+    // Restore all chips; collapse state comes from the authoritative Set for the current mode
+    const isPanel = document.body.classList.contains('is-panel');
     cards.forEach(card => {
       card.style.display = '';
       card.querySelectorAll('.page-chip').forEach(chip => chip.style.display = '');
       const id = card.dataset.localGroupId;
-      if (expandedGroupIds.has(id)) {
-        card.classList.remove('collapsed');
+      if (isPanel) {
+        if (expandedGroupIds.has(id)) card.classList.remove('collapsed');
+        else card.classList.add('collapsed');
       } else {
-        card.classList.add('collapsed');
+        if (collapsedGroupIds.has(id)) card.classList.add('collapsed');
+        else card.classList.remove('collapsed');
       }
     });
     // Restore folder sections and their collapsed state
@@ -2055,11 +2092,14 @@ document.addEventListener('click', (e) => {
   if (!top) return;
   const card = top.closest('.saved-group-card');
   const id   = card.dataset.localGroupId;
+  const isPanel = document.body.classList.contains('is-panel');
   card.classList.toggle('collapsed');
   if (card.classList.contains('collapsed')) {
-    expandedGroupIds.delete(id);
+    if (isPanel) expandedGroupIds.delete(id);
+    else collapsedGroupIds.add(id);
   } else {
-    expandedGroupIds.add(id);
+    if (isPanel) expandedGroupIds.add(id);
+    else collapsedGroupIds.delete(id);
   }
 });
 

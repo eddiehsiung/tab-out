@@ -199,4 +199,4 @@ MIT
 
 ---
 
-Built by [Zara](https://x.com/zarazhangrui)
+Built by [Zara](https://x.com/zarazhangrui) and Eddie Hsiung
