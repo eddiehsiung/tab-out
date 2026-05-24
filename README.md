@@ -75,6 +75,36 @@ Everything runs inside the Chrome extension. No external server, no API calls, n
 
 ---
 
+## Saved groups — how tabs are tracked
+
+When you put tabs into a Chrome tab group, Tab Out automatically saves that group. Here's what happens at each stage:
+
+**While the Chrome group is open**
+Each tab inside the group is tracked live. If you close a tab, it disappears from the saved group too. The group reflects exactly what's open.
+
+**When the Chrome group is closed** (ungrouped or window closed)
+Tab Out freezes the group as a saved snapshot — all the URLs are kept, even though the tabs are gone. The group appears under "Saved groups" without an "Open in Chrome" badge.
+
+**Resuming a saved group**
+Click **Resume** to reopen all tabs at once in the Chrome tab group. The tabs will become tracked again.
+
+**Opening a single tab from a saved group**
+Click any individual tab title to open just that one tab in the Chrome tab group. This is a 'partial' resume of the saved group. New tabs and tab URL changes are tracked in the saved group. Useful when you're picking up where you left off and want to bring in new tabs alongside the old ones.
+
+**After a browser restart**
+Your saved groups are still there. Nothing to do.
+
+**Summary:**
+
+| State | What it means |
+|-------|---------------|
+| Group shows "Open in Chrome" badge | Tabs are currently open in Chrome |
+| Group shows no badge | Saved snapshot — tabs are closed but URLs are kept |
+| Tab disappears from a live group | You closed that tab in Chrome |
+| Tab survives after group closes | URL was saved when the group dissolved |
+
+---
+
 ## Architecture
 
 ### Storage schema

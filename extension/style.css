@@ -248,6 +248,13 @@ header {
   white-space: nowrap;
 }
 
+.saved-groups-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.saved-groups-meta .action-btn { white-space: nowrap; }
+
 /* ---- Mission Cards ---- */
 .missions {
   columns: 280px;
@@ -1429,6 +1436,7 @@ body.is-panel .missions          { columns: 1; width: 100%; }
 body.is-panel #savedGroupsMissions { gap: 6px; width: 100%; }
 body.is-panel .section-header    { flex-wrap: wrap; gap: 8px; }
 body.is-panel .section-count     { width: 100%; }
+body.is-panel .saved-groups-meta { width: 100%; }
 body.is-panel .mission-card      { width: 100%; box-sizing: border-box; min-width: 0; }
 body.is-panel .mission-content   { min-width: 0; width: 100%; }
 body.is-panel .mission-top       { min-width: 0; }

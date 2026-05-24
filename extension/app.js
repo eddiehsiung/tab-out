@@ -55,6 +55,7 @@ let openTabs = [];
 let chromeTabGroups = [];
 let viewMode = 'domains'; // 'domains' | 'groups'
 const expandedGroupIds = new Set(); // saved group cards the user has manually expanded
+let savedFolderCount = 0; // kept in sync by renderSavedGroupsSection; used by applyGroupSearch
 
 /**
  * fetchOpenTabs()
@@ -1375,7 +1376,9 @@ async function renderSavedGroupsSection() {
   } else {
     groups.sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
   }
-  countEl.textContent = `${groups.length} group${groups.length !== 1 ? 's' : ''}`;
+  savedFolderCount = folders.length;
+  const folderText = savedFolderCount ? `${savedFolderCount} folder${savedFolderCount !== 1 ? 's' : ''} · ` : '';
+  countEl.textContent = `${folderText}${groups.length} group${groups.length !== 1 ? 's' : ''}`;
 
   // Partition groups into ungrouped and per-folder buckets
   const folderIds  = new Set(folders.map(f => f.id));
@@ -1995,7 +1998,8 @@ function applyGroupSearch() {
       const groups = f.querySelector('.folder-groups');
       if (groups) groups.style.display = '';
     });
-    if (countEl) countEl.textContent = `${cards.length} group${cards.length !== 1 ? 's' : ''}`;
+    const ft = savedFolderCount ? `${savedFolderCount} folder${savedFolderCount !== 1 ? 's' : ''} · ` : '';
+    if (countEl) countEl.textContent = `${ft}${cards.length} group${cards.length !== 1 ? 's' : ''}`;
     if (noRes)   noRes.style.display = 'none';
     return;
   }
@@ -2033,7 +2037,8 @@ function applyGroupSearch() {
     f.style.display = hasVisible ? '' : 'none';
   });
 
-  if (countEl) countEl.textContent = `${visible} group${visible !== 1 ? 's' : ''}`;
+  const ft = savedFolderCount ? `${savedFolderCount} folder${savedFolderCount !== 1 ? 's' : ''} · ` : '';
+  if (countEl) countEl.textContent = `${ft}${visible} group${visible !== 1 ? 's' : ''}`;
   if (noRes)   noRes.style.display = visible === 0 ? 'block' : 'none';
 }
 
@@ -2409,8 +2414,7 @@ document.addEventListener('contextmenu', async (e) => {
   if (savedChip) {
     const tabUrl      = savedChip.dataset.tabUrl || '';
     const fromGroupId = savedChip.dataset.groupId;
-    const title       = savedChip.querySelector('.chip-text')?.textContent || tabUrl;
-    const tabTitle    = title.replace(/"/g, '&quot;');
+    const tabTitle    = savedChip.querySelector('.chip-text')?.textContent || tabUrl;
     const otherGroups = activeLocalGroups.filter(g => g.id !== fromGroupId);
 
     showCtxMenu(e.clientX, e.clientY, [
@@ -2448,8 +2452,7 @@ document.addEventListener('contextmenu', async (e) => {
   if (chip) {
     const tabId   = chip.dataset.tabId;
     const tabUrl  = chip.dataset.tabUrl || '';
-    const title   = chip.querySelector('.chip-text')?.textContent || tabUrl;
-    const tabTitle = title.replace(/"/g, '&quot;');
+    const tabTitle = chip.querySelector('.chip-text')?.textContent || tabUrl;
 
     showCtxMenu(e.clientX, e.clientY, [
       ...groupMenuItems(gid => JSON.stringify({ tabId, gid: String(gid) })),
