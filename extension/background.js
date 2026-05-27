@@ -63,6 +63,12 @@ async function updateBadge() {
  * Entries without tabId (saved from a previous session or dissolved group)
  * are never pruned.
  */
+// Matches a Chrome group title back to a local group, accounting for the
+// partial-resume suffix (e.g. "Research ↗" maps to local group "Research").
+function findLocalGroup(localGroups, chromeTitle) {
+  return localGroups.find(g => g.name === chromeTitle || chromeTitle === g.name + ' ↗');
+}
+
 async function syncTabGroups() {
   try {
     const chromeGroups = await chrome.tabGroups.query({});
@@ -84,11 +90,11 @@ async function syncTabGroups() {
 
       if (realTabs.length === 0) continue;
 
-      let local = localGroups.find(g => g.name === cg.title);
+      let local = findLocalGroup(localGroups, cg.title);
       if (!local) {
         local = {
           id:        Date.now().toString() + Math.random().toString(36).slice(2),
-          name:      cg.title,
+          name:      cg.title.replace(/ ↗$/, ''),
           color:     cg.color,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
@@ -162,7 +168,7 @@ async function buildTabCache() {
   ]);
   const chromeToLocalId = new Map(
     chromeGroups.map(cg => {
-      const local = localGroups.find(g => g.name === cg.title);
+      const local = findLocalGroup(localGroups, cg.title);
       return [cg.id, local?.id ?? null];
     })
   );
@@ -250,7 +256,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
           chrome.storage.local.get('localGroups'),
         ]);
         const cg = chromeGroups.find(g => g.id === newGroupId);
-        cached.localGroupId = (cg && localGroups.find(g => g.name === cg.title)?.id) ?? null;
+        cached.localGroupId = (cg && findLocalGroup(localGroups, cg.title)?.id) ?? null;
       } catch { cached.localGroupId = null; }
     } else {
       cached.localGroupId = null;
@@ -306,7 +312,7 @@ chrome.tabGroups.onRemoved.addListener(async (group) => {
   if (!group.title) return;
   try {
     const { localGroups = [] } = await chrome.storage.local.get('localGroups');
-    const local = localGroups.find(g => g.name === group.title);
+    const local = findLocalGroup(localGroups, group.title);
     if (!local) return;
     let changed = false;
     for (const t of local.tabs) {

@@ -282,7 +282,7 @@ async function restoreSingleTab(groupId, tabUrl) {
     chrome.tabGroups.query({}),
     chrome.tabs.query({}),
   ]);
-  const existing = chromeGroups.find(g => g.title === group.name);
+  const existing = chromeGroups.find(g => g.title === group.name || g.title === group.name + ' ↗');
   const openTab  = allOpenTabs.find(t => t.url === tabUrl);
 
   let tabId;
@@ -299,7 +299,7 @@ async function restoreSingleTab(groupId, tabUrl) {
     await chrome.tabs.group({ tabIds: [tabId], groupId: existing.id });
   } else {
     const newGroupId = await chrome.tabs.group({ tabIds: [tabId] });
-    await chrome.tabGroups.update(newGroupId, { title: group.name, color: group.color });
+    await chrome.tabGroups.update(newGroupId, { title: group.name + ' ↗', color: group.color });
   }
 }
 
