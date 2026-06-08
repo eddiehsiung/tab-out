@@ -43,16 +43,24 @@ The agent will walk you through it. Takes about 1 minute.
 
 ```bash
 git clone https://github.com/eddiehsiung/tab-out.git
+cd tab-out
 ```
 
-**2. Load the Chrome extension**
+**2. Build**
+
+```bash
+npm install
+npm run build
+```
+
+**3. Load the Chrome extension**
 
 1. Open Chrome and go to `chrome://extensions`
 2. Enable **Developer mode** (top-right toggle)
 3. Click **Load unpacked**
-4. Navigate to the `extension/` folder inside the cloned repo and select it
+4. Select the `dist/` folder inside the repo
 
-**3. Open a new tab**
+**4. Open a new tab**
 
 You'll see Tab Out.
 
@@ -139,13 +147,17 @@ folders: [{
 foldersOrder: string[]  // ordered list of folder IDs (drag-to-reorder)
 
 // "Save for later" checklist
-savedTabs: [{
+deferred: [{
   id: string,
   url: string,
   title: string,
   savedAt: string,
-  checkedAt?: string,  // present when archived
+  completed: boolean,
+  dismissed: boolean,
+  completedAt?: string,  // present when archived
 }]
+
+expandedGroupIds: string[]  // panel mode: saved group cards the user has expanded (persisted)
 ```
 
 ### Tab entry lifecycle
@@ -163,14 +175,15 @@ Transitions:
 
 ### Render paths
 
-Two independent render paths prevent unrelated events from causing full re-renders:
+The dashboard is built in React (Vite + TypeScript). Each section subscribes to its own data source via custom hooks — unrelated events only re-render the relevant subtree:
 
-| Path | Trigger | What re-renders |
+| Hook | Trigger | What re-renders |
 |------|---------|-----------------|
-| `scheduleOpenTabsRender()` | `chrome.tabs` events (create, remove, update) | Open tabs section only |
-| `scheduleSavedGroupsRender()` | `chrome.storage.onChanged` for `localGroups`, `folders` | Saved groups section only |
+| `useOpenTabs` | `chrome.tabs` events (create, remove, update) | Open tabs section only |
+| `useSavedGroups` | `chrome.storage.onChanged` for `localGroups`, `folders` | Saved groups section only |
+| `useDeferred` | `chrome.storage.onChanged` for `deferred` | Saved for later column only |
 
-Full `renderDashboard()` is used on explicit user actions (restore group, move to group, etc.).
+Both hooks debounce at 150ms to coalesce rapid tab events.
 
 ### Service worker (`background.js`)
 
@@ -187,9 +200,11 @@ The background service worker can be killed by Chrome at any time. On wake-up, `
 | What | How |
 |------|-----|
 | Extension | Chrome Manifest V3 |
+| UI | React 18 + TypeScript, bundled with Vite |
 | Storage | chrome.storage.local |
 | Sound | Web Audio API (synthesized, no files) |
 | Animations | CSS transitions + JS confetti particles |
+| Drag-to-reorder | Native HTML5 drag-and-drop |
 
 ---
 

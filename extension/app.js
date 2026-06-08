@@ -57,6 +57,7 @@ let viewMode = 'domains'; // 'domains' | 'groups'
 const expandedGroupIds   = new Set(); // panel: group cards the user has manually expanded
 const collapsedGroupIds  = new Set(); // full-page: group cards the user has manually collapsed
 const collapsedFolderIds = new Set(); // full-page: folders the user has manually collapsed
+const expandedOverflowIds = new Set(); // cards where the user has clicked "+N more" to see all chips
 let savedFolderCount = 0; // kept in sync by renderSavedGroupsSection; used by applyGroupSearch
 
 /**
@@ -866,6 +867,19 @@ const ICONS = {
 let domainGroups = [];
 let tabGroupCards = [];
 
+// After any re-render, re-expand cards the user had previously expanded via "+N more"
+function restoreExpandedOverflow(container) {
+  if (!expandedOverflowIds.size) return;
+  container.querySelectorAll('.mission-card, .saved-group-card').forEach(card => {
+    const id = card.dataset.domainId || card.dataset.groupStableId || card.dataset.localGroupId;
+    if (!id || !expandedOverflowIds.has(id)) return;
+    const overflowContainer = card.querySelector('.page-chips-overflow');
+    const overflowBtn       = card.querySelector('[data-action="expand-chips"]');
+    if (overflowContainer) overflowContainer.style.display = 'contents';
+    if (overflowBtn) overflowBtn.remove();
+  });
+}
+
 const CHROME_GROUP_COLORS = {
   grey:   '#9e9e9e',
   blue:   '#1a73e8',
@@ -1417,6 +1431,8 @@ async function renderSavedGroupsSection() {
 
   section.style.display = 'block';
 
+  restoreExpandedOverflow(section);
+
   // Re-apply search filter if one is active
   applyGroupSearch();
 }
@@ -1596,6 +1612,7 @@ async function renderStaticDashboard({ savedGroups = true } = {}) {
     if (tabGroupCards.length > 0 && openTabsSection) {
       openTabsSectionCount.innerHTML = `${tabGroupCards.length} group${tabGroupCards.length !== 1 ? 's' : ''} &nbsp;&middot;&nbsp; <button class="action-btn close-tabs" data-action="close-all-open-tabs" style="font-size:11px;padding:3px 10px;">${ICONS.close} Close all ${realTabs.length} tabs</button>`;
       openTabsMissionsEl.innerHTML = tabGroupCards.map(g => renderTabGroupCard(g)).join('');
+      restoreExpandedOverflow(openTabsMissionsEl);
       if (openTabsHeader) openTabsHeader.style.display = '';
       openTabsMissionsEl.style.display = '';
     } else if (openTabsSection) {
@@ -1608,6 +1625,7 @@ async function renderStaticDashboard({ savedGroups = true } = {}) {
     if (domainGroups.length > 0 && openTabsSection) {
       openTabsSectionCount.innerHTML = `${domainGroups.length} domain${domainGroups.length !== 1 ? 's' : ''} &nbsp;&middot;&nbsp; <button class="action-btn close-tabs" data-action="close-all-open-tabs" style="font-size:11px;padding:3px 10px;">${ICONS.close} Close all ${realTabs.length} tabs</button>`;
       openTabsMissionsEl.innerHTML = domainGroups.map(g => renderDomainCard(g)).join('');
+      restoreExpandedOverflow(openTabsMissionsEl);
       if (openTabsHeader) openTabsHeader.style.display = '';
       openTabsMissionsEl.style.display = '';
     } else if (openTabsSection) {
@@ -1673,10 +1691,13 @@ document.addEventListener('click', async (e) => {
 
   // ---- Expand overflow chips ("+N more") ----
   if (action === 'expand-chips') {
+    const card = actionEl.closest('.mission-card, .saved-group-card');
+    const cardId = card?.dataset.domainId || card?.dataset.groupStableId || card?.dataset.localGroupId;
     const overflowContainer = actionEl.parentElement.querySelector('.page-chips-overflow');
     if (overflowContainer) {
       overflowContainer.style.display = 'contents';
       actionEl.remove();
+      if (cardId) expandedOverflowIds.add(cardId);
     }
     return;
   }
@@ -1834,6 +1855,7 @@ document.addEventListener('click', async (e) => {
     // Remove from in-memory groups
     const idx = domainGroups.indexOf(group);
     if (idx !== -1) domainGroups.splice(idx, 1);
+    expandedOverflowIds.delete(stableId);
 
     const groupLabel = group.domain === '__landing-pages__' ? 'Homepages' : (group.label || friendlyDomain(group.domain));
     showToast(`Closed ${urls.length} tab${urls.length !== 1 ? 's' : ''} from ${groupLabel}`);

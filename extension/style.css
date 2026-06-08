@@ -262,17 +262,15 @@ header {
   margin-bottom: 40px;
 }
 
-/* Saved groups use CSS grid — stable layout when cards expand/collapse,
-   avoids the reflow jank of CSS multi-column */
 #savedGroupsMissions {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 12px;
-  align-items: flex-start;
+  columns: 280px;
+  column-gap: 12px;
+  margin-bottom: 40px;
 }
 
 #savedGroupsMissions > .folder-section {
-  grid-column: 1 / -1;
+  column-span: all;
+  break-inside: avoid;
 }
 
 .mission-card {
@@ -283,6 +281,7 @@ header {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  break-inside: avoid;
   transition: box-shadow 0.25s ease, transform 0.25s ease;
   cursor: pointer;
   position: relative;
@@ -328,6 +327,26 @@ header {
 }
 
 .groups-search::placeholder { color: var(--muted); }
+
+/* Global search bar */
+.global-search-bar {
+  margin-bottom: 8px;
+}
+.global-search-bar .groups-search {
+  margin-bottom: 0;
+}
+/* Sticky in panel mode */
+body.is-panel .global-search-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: var(--paper);
+  padding-bottom: 4px;
+}
+/* Active filter indicator */
+.global-search-bar .groups-search:not(:placeholder-shown) {
+  border-color: var(--accent-amber);
+}
 
 /* ---- Group description inline field ---- */
 .group-description {
@@ -450,6 +469,15 @@ header {
   opacity: 0;
   transform: scale(0.9);
   transition: opacity 0.25s ease, transform 0.25s ease;
+  pointer-events: none;
+}
+
+.page-chip {
+  transition: opacity 0.2s, transform 0.2s;
+}
+.page-chip.chip-closing {
+  opacity: 0;
+  transform: scale(0.8);
   pointer-events: none;
 }
 
@@ -1472,6 +1500,7 @@ body.is-panel .saved-group-card .group-description { order: 8; flex: 1; min-widt
 
 /* Constrain cards and chips to panel width */
 body.is-panel #savedGroupsMissions .mission-card { max-width: 100%; box-sizing: border-box; }
+body.is-panel .folder-groups { columns: 1; width: 100%; overflow: hidden; }
 body.is-panel .mission-pages { overflow: hidden; }
 body.is-panel .page-chip { max-width: 100%; }
 body.is-panel .chip-text  { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; -webkit-line-clamp: unset; -webkit-box-orient: unset; display: block; }
@@ -1541,13 +1570,20 @@ body.is-panel .chip-text  { white-space: nowrap; overflow: hidden; text-overflow
 
 
 .folder-groups {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 12px;
-  align-items: flex-start;
+  columns: 280px;
+  column-gap: 12px;
+  max-height: 8000px;
+  overflow: hidden;
+  opacity: 1;
+  transition: max-height 0.25s ease-out, opacity 0.15s ease, padding-top 0.2s ease;
   padding-top: 8px;
 }
-.folder-groups.collapsed { display: none; }
+.folder-groups.collapsed {
+  max-height: 0;
+  opacity: 0;
+  padding-top: 0;
+  pointer-events: none;
+}
 
 .folder-section.folder-drop-target > .folder-header {
   outline: 2px solid var(--accent-amber);
